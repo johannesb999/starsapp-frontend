@@ -3,6 +3,8 @@ import { toWorld } from "./vector";
 
 const API_URL = "https://starsapi.johannes-biess.com/all-stars";
 const MAX_MAGNITUDE = 7;
+// Der Server antwortet manchmal mit 500, wenn zwei Leute gleichzeitig laden
+const RETRY_DELAYS_MS = [600, 1500, 3000];
 const LIGHTYEARS_PER_PARSEC = 3.26156;
 
 export const SUN = {
@@ -42,14 +44,30 @@ function prepare(star) {
   };
 }
 
-export async function loadStars() {
+async function requestStars() {
   const response = await fetch(API_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ maxmag: MAX_MAGNITUDE }),
   });
   if (!response.ok) throw new Error(`Sterndaten nicht erreichbar (${response.status})`);
-  const data = await response.json();
+  return response.json();
+}
+
+async function requestStarsWithRetry() {
+  for (const delay of RETRY_DELAYS_MS) {
+    try {
+      return await requestStars();
+    } catch {
+      // Zufälliger Anteil, damit gleichzeitige Besuche nicht wieder zusammentreffen
+      await new Promise((resolve) => setTimeout(resolve, delay * (0.5 + Math.random())));
+    }
+  }
+  return requestStars();
+}
+
+export async function loadStars() {
+  const data = await requestStarsWithRetry();
   const complete = data.filter(
     (star) => star.id !== SUN.id && [star.x0, star.y0, star.z0, star.absmag].every(Number.isFinite)
   );
