@@ -1,1945 +1,999 @@
 <script>
-  import { onMount } from "svelte";
-  import axios from "axios";
-  import * as THREE from "three";
-  import TWEEN from "@tweenjs/tween.js";
-  import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-  import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-  import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-  import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-  import gsap from "gsap";
-  import { arrays } from "./data/tierkreis";
-  import Switch from "./components/Switch.svelte";
-  import constellations from "./data/constellationData.json";
-  console.log(constellations);
+  import { onMount, tick } from "svelte";
+  import BaseIcon from "./components/BaseIcon.svelte";
+  import ConstellationFigure from "./components/ConstellationFigure.svelte";
+  import { groups } from "./lib/constellations";
+  import { createSky } from "./lib/sky";
+  import { SUN, lightyears, loadStars, magnitude, searchStars } from "./lib/stars";
 
-  const darkZodiacMaterial = new THREE.LineBasicMaterial({
-    color: "#303030",
-    transparent: true,
-    opacity: 0,
-  });
-  let raycaster = new THREE.Raycaster();
-  let raycaster2 = new THREE.Raycaster();
-  let mouse = new THREE.Vector2();
-  let centerKoords = {
-    x: 0,
-    y: 0,
-    z: 0,
-  };
-  let toggleValue = false;
-  let drawn = false;
-  let selectedArray;
-  let centerAvailable = false;
-  let camera, scene, renderer, controls;
-  let composer, bloomPass, BLOOM_LAYER;
-  const maxMag = 7;
-  const minRadius = 0.17;
-  const maxRadius = 1587.37;
-  const minNewRadius = 0.05; // Mindestgröße für Sichtbarkeit
-  const maxNewRadius = 0.3; // Maximalgröße für die Darstellung
-  let lastRemovedStar = {
-    id: 1,
-    x: 0.000005,
-    y: 0,
-    z: 0,
-    absmag: 4.85,
-    ci: 0.9,
-    mag: -26.7,
-    dist: 0,
-    proper: "Sun",
-    hip: 1,
-    wikiUrl: "https://de.wikipedia.org/wiki/Sonne",
-  };
-  let selectedStar = {
-    id: 1,
-    x: 0.000005,
-    y: 0,
-    z: 0,
-    absmag: 4.85,
-    ci: 0.9,
-    mag: -26.7,
-    dist: 0,
-    proper: "Sun",
-    hip: 1,
-    wikiUrl: "https://de.wikipedia.org/wiki/Sonne",
-  };
-  let sunIgnored = false;
-  let showCurrentInfosBox = true;
-  let ZoddiacGroup = new THREE.Group();
-  let BigZoddiacGroup = new THREE.Group();
+  const MOBILE = "(max-width: 56rem)";
+  const START = ["Orion", "Zwilling", "Stier"];
+  const EASTER_EGG = [1451193, 584955];
+  const numbers = ["null", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf"];
+
+  let skyCanvas;
+  let overlayCanvas;
+  let searchInput;
+  let sky;
+
+  let status = "loading"; // loading, ready, error
+  let stars = [];
+  let constellations = {};
+
+  let here = SUN;
+  let selected = null; // Sternbild
+  let picked = null; // Stern
+  let orbiting = false;
+  let listOpen = true;
+  let searching = false; // nur Handy: Suche liegt im unteren Feld
+  let sheetOpen = true;
+  let query = "";
+  let group = groups[0].id;
+  let lastClicked = null;
+
+  let mobile = false;
+  let cardWidth = 0;
+  let cardHeight = 0;
+  let sheetHeight = 0;
+  let cardX = 0;
+  let cardY = 0;
+
+  $: atSun = here.id === SUN.id;
+  $: results = searchStars(stars, query);
+  $: showFaint = !selected && atSun && listOpen;
+  $: if (sky) {
+    sky.setMarks({
+      here,
+      selected,
+      ring: picked,
+      sun: atSun ? null : SUN,
+      faint: showFaint ? Object.values(constellations) : [],
+    });
+  }
+  $: if (sky) sky.setInsets(insetsFor(mobile, listOpen, selected, sheetHeight));
+
+  function insetsFor(isMobile, open, constellation, sheet) {
+    return isMobile
+      ? { left: 0, right: 0, top: 100, bottom: sheet }
+      : { left: open ? 280 : 0, right: constellation ? 352 : 0, top: 0, bottom: 88 };
+  }
 
   onMount(() => {
-    init();
-    loadStars();
-    addCentralTorus();
+    const media = window.matchMedia(MOBILE);
+    const update = () => (mobile = media.matches);
+    update();
+    media.addEventListener("change", update);
+    sky = createSky({ sky: skyCanvas, overlay: overlayCanvas, onPick: pickFromSky, onFrame: placeCard });
+    load();
+    return () => {
+      media.removeEventListener("change", update);
+      sky.destroy();
+    };
   });
 
-  function addCentralTorus() {}
-
-  // Aufrufen der Funktion zum Hinzufügen des Torus
-
-  function init() {
-    camera = new THREE.PerspectiveCamera(
-      75,
-      window.innerWidth / window.innerHeight,
-      0.1,
-      300
-    );
-    camera.position.z = 0.0001;
-
-    scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x000000); // Setzen Sie explizit eine Hintergrundfarbe
-
-    scene.rotation.z = THREE.MathUtils.degToRad(337.5);
-
-    renderer = new THREE.WebGLRenderer();
-    renderer.setSize(window.innerWidth, window.innerHeight - 1);
-    document.body.appendChild(renderer.domElement); // Stellen Sie sicher, dass dies ausgeführt wird
-    controls = new OrbitControls(camera, renderer.domElement);
-
-    composer = new EffectComposer(renderer);
-    composer.addPass(new RenderPass(scene, camera));
-
-    bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      1.5,
-      0.4,
-      0.85
-    );
-    composer.addPass(bloomPass);
-    BLOOM_LAYER = 1;
-    camera.layers.enable(BLOOM_LAYER);
+  async function load() {
+    status = "loading";
+    try {
+      const data = await loadStars();
+      stars = data.stars;
+      constellations = data.constellations;
+      sky.setStars(stars);
+      status = "ready";
+      await settle();
+      sky.face(startPoints(), mobile ? undefined : 78);
+    } catch (error) {
+      console.error(error);
+      status = "error";
+    }
   }
 
-  function loadStars() {
-    const url = "https://starsapi.johannes-biess.com/all-stars";
-    const body = { maxmag: maxMag };
+  const startPoints = () => (mobile ? START.slice(0, 1) : START).flatMap((key) => constellations[key].stars.map((star) => star.world));
 
-    axios
-      .post(url, body)
-      .then((response) => {
-        scene.clear(); // Leert die Szene vor dem Hinzufügen neuer Sterne
-        // console.log(response.data);
-        const starsData = response.data
-          .filter(
-            (star) =>
-              star.x0 !== undefined &&
-              star.y0 !== undefined &&
-              star.z0 !== undefined
-          )
-          .map((star) => {
-            const constellation = constellations.find(
-              (c) => c.abbr_IAU === star.con
-            );
-            const genitive = constellation
-              ? constellation.genitive
-              : "Unbekannt";
-
-            return {
-              x: star.x0,
-              y: star.y0,
-              z: star.z0,
-              id: star.id,
-              absmag: star.absmag,
-              ci: star.ci,
-              mag: star.mag,
-              dist: star.dist,
-              ra: star.ra,
-              dec: star.dec,
-              proper: star.proper,
-              wikiUrl: star.wikiUrl,
-              hip: star.hip,
-              flam: star.flam,
-              con: star.con,
-              bayer: star.bayer,
-              genitive: genitive,
-            };
-          });
-
-        addStars(starsData);
-        animate();
-      })
-      .catch((error) => {
-        console.error("Fehler beim Abrufen der Sterndaten:", error);
-      });
+  // Warten, bis die Felder ihre neue Größe haben, damit der Blick in die freie Fläche passt
+  async function settle() {
+    await tick();
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+      setTimeout(resolve, 400);
+    });
   }
 
-  async function addStars(stars) {
-    if (stars.length === 0) {
-      console.error("Keine gültigen Sterndaten verfügbar.");
+  // Wohin der Blick nach einem Wechsel des Standorts geht
+  function viewTargets(from) {
+    if (selected) return selected.stars.map((star) => star.world);
+    return from.id === SUN.id ? startPoints() : [SUN.world];
+  }
+
+  async function selectConstellation(key) {
+    selected = constellations[key];
+    picked = null;
+    searching = false;
+    sheetOpen = true;
+    await settle();
+    if (orbiting) {
+      sky.startOrbit(selected.stars.map((star) => star.world));
+    } else {
+      sky.look(viewTargets(here));
+    }
+  }
+
+  function closeConstellation() {
+    selected = null;
+    picked = null;
+    if (orbiting) lookAround();
+  }
+
+  function pickFromSky(star) {
+    if (star?.id === EASTER_EGG[1] && lastClicked === EASTER_EGG[0]) {
+      window.open("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "_blank", "noopener");
+    }
+    lastClicked = star?.id ?? null;
+    picked = star;
+    searching = false;
+    if (star) sheetOpen = true;
+  }
+
+  async function lookAt(star) {
+    picked = star;
+    searching = false;
+    sheetOpen = true;
+    if (star.id === here.id) return;
+    if (orbiting) {
+      orbiting = false;
+      sky.fly(here.world, [star.world]);
       return;
     }
+    await settle();
+    sky.look([star.world], { fov: 50 });
+  }
 
-    // console.log(stars);
-    stars.forEach((star) => {
-      if (star.id === 1 && sunIgnored == false) {
-        sunIgnored = true;
-        return;
-      }
+  async function jump(star) {
+    here = star;
+    picked = null;
+    orbiting = false;
+    searching = false;
+    query = "";
+    await settle();
+    sky.fly(star.world, viewTargets(star));
+  }
 
-      let starGeometry;
+  async function orbit() {
+    orbiting = true;
+    picked = null;
+    await settle();
+    sky.startOrbit(selected.stars.map((star) => star.world));
+  }
 
-      const originalRadius = berechneSternRadius(star.ci, star.absmag);
-      let scaledRadius = mapRadius(
-        originalRadius,
-        minRadius,
-        maxRadius,
-        minNewRadius,
-        maxNewRadius
-      );
-      let color = getColorByCI(star.ci);
-      let intensity = getIntensityByMag(star.absmag);
-      if (star.id === 1) {
-        color = "#FFC700";
-        intensity = 8;
-      }
-      if (isNaN(scaledRadius)) {
-        console.log("+");
-        scaledRadius = 0.05;
-      }
-      if (star.dist < 200) {
-        starGeometry = new THREE.SphereGeometry(scaledRadius, 16, 16);
-      } else if (star.dist < 400) {
-        starGeometry = new THREE.SphereGeometry(scaledRadius, 8, 8);
-      } else {
-        starGeometry = new THREE.SphereGeometry(scaledRadius, 4, 4);
-      }
+  function lookAround() {
+    orbiting = false;
+    sky.fly(here.world, viewTargets(here));
+  }
 
-      const starMaterial = new THREE.MeshStandardMaterial({
-        color: color,
-        emissive: color,
-        emissiveIntensity: intensity,
-      });
+  async function openSearch() {
+    searching = true;
+    sheetOpen = true;
+    picked = null;
+    await tick();
+    searchInput?.focus();
+  }
 
-      const sphere = new THREE.Mesh(starGeometry, starMaterial);
+  function closeSearch() {
+    searching = false;
+    query = "";
+  }
 
-      sphere.position.set(star.y, star.z, star.x);
-      sphere.userData.starData = {
-        x: star.x,
-        y: star.y,
-        z: star.z,
-        id: star.id,
-        absmag: star.absmag,
-        ci: star.ci,
-        mag: star.mag,
-        dist: star.dist,
-        ra: star.ra,
-        dec: star.dec,
-        proper: star.proper,
-        wikiUrl: star.wikiUrl,
-        hip: star.hip,
-        flam: star.flam,
-        con: star.con,
-        bayer: star.bayer,
-        genitive: star.genitive,
-      };
-      scene.add(sphere);
-    });
-    const radius = 290;
-    const points = 64;
+  function onKeydown(event) {
+    if (event.key !== "Escape") return;
+    if (picked) picked = null;
+    else if (searching || query) closeSearch();
+    else if (selected) closeConstellation();
+  }
 
-    const circlePoints = [];
-    for (let i = 0; i <= points; i++) {
-      const angle = (i / points) * 2 * Math.PI;
-      circlePoints.push(
-        new THREE.Vector3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius)
-      );
+  // Sternkarte am Rechner neben dem Stern halten, ohne die Felder zu verdecken
+  function placeCard() {
+    if (!picked || mobile) return;
+    const left = listOpen ? 296 : 80;
+    const right = window.innerWidth - (selected ? 368 : 16) - cardWidth;
+    const bottom = window.innerHeight - 104 - cardHeight;
+    if (picked.id === here.id) {
+      [cardX, cardY] = [left, bottom];
+      return;
     }
-
-    const lineGeometry = new THREE.BufferGeometry().setFromPoints(circlePoints);
-    const lineMaterial = new THREE.LineBasicMaterial({ color: "#202020" });
-    const line = new THREE.LineLoop(lineGeometry, lineMaterial);
-    // line.layers.set(BLOOM_LAYER);
-
-    line.rotation.y = -Math.PI / 2; // Drehe die Linie auf die XZ-Ebene
-    scene.add(line);
-    addAllLines();
-  }
-  function getColorByCI(B_V) {
-    // Berechnung der Temperatur basierend auf dem B-V Farbindex
-    const temperature =
-      4600 * (1 / (0.92 * B_V + 1.7) + 1 / (0.92 * B_V + 0.62));
-
-    // Zuordnung der Temperatur zu einer visuellen Farbe
-    let color;
-    if (temperature > 33000) {
-      color = 0x9db4ff; // Blau
-    } else if (temperature > 10000) {
-      color = 0xcad8ff; // Blauweiß
-    } else if (temperature > 7500) {
-      color = 0xf8f7ff; // Weiß
-    } else if (temperature > 6000) {
-      color = 0xfff4ea; // Gelbweiß
-    } else if (temperature > 5200) {
-      color = 0xffd2a1; // Gelb
-    } else if (temperature > 3700) {
-      color = 0xffcc6f; // Orange
-    } else {
-      color = 0xff6f61; // Rot
+    const spot = sky.project(picked.world);
+    if (!spot) return;
+    let x = spot[0] + 30;
+    let y = spot[1] - 40;
+    if (x > right) x = spot[0] - 30 - cardWidth;
+    if (x < left) {
+      x = Math.min(Math.max(spot[0] - 14, left), right);
+      y = spot[1] + 32 > bottom ? spot[1] - 32 - cardHeight : spot[1] + 32;
     }
-
-    return color;
-  }
-  // function getColorByCI(ci) {
-  //   if (ci < 0)
-  //     return 0x9db4ff; // Blau
-  //   else if (ci < 0.5)
-  //     return 0xbcd2ff; // Hellblau
-  //   else if (ci < 1.0)
-  //     return 0xfbfbfb; // Weiß
-  //   else if (ci < 1.5)
-  //     return 0xfff4ea; // Gelblich
-  // else return 0xffd2a1; // Orange/Rot
-  // }
-
-  function getIntensityByMag(mag) {
-    const minMag = 0; // Minimal erwarteter 'mag'-Wert
-    const maxMag = 10; // Maximal sinnvoller 'mag'-Wert für diese Skala
-    const minIntensity = 1; // Minimale Intensität
-    const maxIntensity = 2.5; // Maximale Intensität
-
-    // Skaliere 'mag' auf den Intensitätsbereich
-    if (mag > maxMag) mag = maxMag; // Begrenze den 'mag'-Wert, um Überintensitäten zu vermeiden
-    const intensity =
-      maxIntensity -
-      ((mag - minMag) / (maxMag - minMag)) * (maxIntensity - minIntensity);
-    return intensity;
+    cardX = Math.round(Math.min(Math.max(x, left), Math.max(left, right)));
+    cardY = Math.round(Math.min(Math.max(y, 16), Math.max(16, bottom)));
   }
 
-  function berechneSternRadius(CI, M) {
-    // if(CI == undefined || M == undefined) console.log("CI" + CI + "M" +M);
-    const L_sonne = 3.828e26; // Leuchtkraft der Sonne in Watt
-    const sigma = 5.67e-8; // Stefan-Boltzmann-Konstante in W/m^2/K^4
-    const pi = Math.PI;
+  const countWord = (count) => numbers[count] ?? String(count);
+  const capital = (text) => text[0].toUpperCase() + text.slice(1);
 
-    const T = 4600 * (1 / (0.92 * CI + 1.7) + 1 / (0.92 * CI + 0.62));
-    const L = L_sonne * Math.pow(10, 0.4 * (4.83 - M));
-    const R = Math.sqrt(L / (4 * pi * sigma * Math.pow(T, 4)));
-    const R_sonnen = R / 6.96e8; // Umrechnung in Sonnenradien
-
-    return R_sonnen;
+  function describe(constellation, place) {
+    const count = countWord(constellation.stars.length);
+    if (place.id !== SUN.id) return `Dieselben ${count} Sterne, von ${place.name} aus gesehen.`;
+    const near = constellation.stars[0];
+    const far = constellation.stars[constellation.stars.length - 1];
+    const difference = Math.round((far.dist - near.dist) * 3.26156).toLocaleString("de-DE");
+    return `${capital(count)} Sterne, die nur von hier aus nebeneinander stehen. ${far.name} ist ${difference} Lichtjahre weiter weg als ${near.name}.`;
   }
 
-  function mapRadius(originalRadius, minOriginal, maxOriginal, minNew, maxNew) {
-    // Skalieren des Radius innerhalb des neuen Bereichs
-    return (
-      ((originalRadius - minOriginal) / (maxOriginal - minOriginal)) *
-        (maxNew - minNew) +
-      minNew
-    );
-  }
-
-  function updateVisibility() {
-    const frustum = new THREE.Frustum();
-    const cameraViewProjectionMatrix = new THREE.Matrix4();
-
-    cameraViewProjectionMatrix.multiplyMatrices(
-      camera.projectionMatrix,
-      camera.matrixWorldInverse
-    );
-    frustum.setFromProjectionMatrix(cameraViewProjectionMatrix);
-
-    scene.traverse(function (object) {
-      if (object instanceof THREE.Mesh) {
-        object.visible = frustum.intersectsObject(object);
-      }
-    });
-  }
-  function animate() {
-    TWEEN.update();
-    requestAnimationFrame(animate);
-    updateVisibility();
-    renderer.render(scene, camera);
-    composer.render();
-    controls.update();
-  }
-
-  let foundfirst = false;
-  function onMouseClick(event) {
-    mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
-    mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
-    raycaster.setFromCamera(mouse, camera);
-    const meshObjects = [];
-    scene.traverse(function (object) {
-      if (object instanceof THREE.Mesh) {
-        meshObjects.push(object);
-      }
-    });
-    const intersects = raycaster.intersectObjects(meshObjects);
-    if (intersects.length > 0) {
-      let firstObject = intersects[0].object;
-      if (firstObject.userData.starData) {
-        selectedStar = {
-          ...firstObject.userData.starData,
-          object: firstObject,
-        };
-        if (selectedStar.id === 1451193) {
-          console.log(selectedStar.id);
-          foundfirst = true;
-        } else if (
-          foundfirst &&
-          selectedStar.id != 1451193 &&
-          selectedStar.id != 584955
-        )
-          foundfirst = false;
-        console.log(foundfirst);
-        if (foundfirst && selectedStar.id === 584955) {
-          console.log("trigering easter egg");
-          window.open("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "_blank");
-        }
-        console.log(selectedStar);
-        showInfoBox = true; // Info-Box anzeigen, wenn ein Stern angeklickt wird
-        showzodiacInfosBox = false;
-      }
-    } else {
-      showInfoBox = false;
-      showzodiacInfosBox = false;
-    }
-  }
-  window.addEventListener("click", onMouseClick);
-
-  function onMouseMove(event) {
-    event.preventDefault();
-
-    mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
-    mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
-
-    raycaster2.setFromCamera(mouse, camera);
-    raycaster2.params.Points.threshold = 0.1; // Für PointCloud-Objekte, falls verwendet
-    raycaster2.params.Mesh.threshold = 0.1; // Für Mesh-Objekte
-
-    const intersects = raycaster2.intersectObjects(scene.children, true);
-    const tooltip = document.getElementById("tooltip");
-    if (intersects.length > 0) {
-      if (intersects[0].object.type == "Mesh") {
-        const firstObject = intersects[0].object;
-        if (
-          (firstObject.userData.starData &&
-            firstObject.userData.starData.proper) ||
-          firstObject.userData.starData.hip
-        ) {
-          tooltip.style.display = "block";
-          tooltip.innerHTML = firstObject.userData.starData.proper
-            ? firstObject.userData.starData.proper
-            : firstObject.userData.starData.bayer
-              ? `${firstObject.userData.starData.bayer} ${firstObject.userData.starData.genitive}`
-              : firstObject.userData.starData.flam
-                ? `${firstObject.userData.starData.flam} ${firstObject.userData.starData.genitive}`
-                : `HIP: ${firstObject.userData.starData.hip}`;
-
-          tooltip.style.left = event.clientX + "px";
-          tooltip.style.top = event.clientY - 40 + "px";
-        }
-      }
-    } else {
-      tooltip.style.display = "none";
-    }
-  }
-
-  window.addEventListener("mousemove", onMouseMove);
-
-  async function jumpToStar() {
-    fadeOut(darkZodiacMaterial);
-    const angle = THREE.MathUtils.degToRad(337.5);
-    const rotationMatrix = new THREE.Matrix4().makeRotationZ(angle);
-    let originalPosition = new THREE.Vector3(
-      selectedStar.y,
-      selectedStar.z,
-      selectedStar.x + 0.01
-    );
-
-    let newPosition = originalPosition.applyMatrix4(rotationMatrix);
-
-    // OrbitControls neu ausrichten
-    await gsap.to(controls.target, {
-      x: newPosition.x,
-      y: newPosition.y,
-      z: newPosition.z,
-      duration: 0.2,
-      onUpdate: function () {
-        controls.update();
-      },
-    });
-
-    await gsap.to(camera.position, {
-      x: newPosition.x,
-      y: newPosition.y,
-      z: newPosition.z,
-      duration: 2,
-    });
-    showInfoBox = false;
-    if (centerAvailable) {
-      customLookAt(centerKoords.y, centerKoords.z, centerKoords.x);
-    } else {
-      customLookAt(0, 0, 0);
-    }
-
-    if (selectedStar != lastRemovedStar) {
-      if (selectedStar.object) {
-        scene.remove(selectedStar.object);
-        disposeMaterial(selectedStar.object);
-      }
-      if (lastRemovedStar != null) {
-        // console.log("adding Stars", lastRemovedStar);
-        addStars([lastRemovedStar]);
-      }
-      if (selectedStar == lastRemovedStar) {
-        // console.log("nothing happens");
-      } else {
-        // console.log("selectedStar", selectedStar);
-        // console.log("lastRemovedStar", lastRemovedStar);
-        lastRemovedStar = null;
-        lastRemovedStar = selectedStar;
-      }
-    }
-  }
-
-  function disposeMaterial(object) {
-    if (object.geometry) object.geometry.dispose();
-    if (object.material) {
-      if (Array.isArray(object.material)) {
-        object.material.forEach((material) => material.dispose());
-      } else {
-        object.material.dispose();
-      }
-    }
-  }
-
-  async function returnToSun() {
-    // hideInfo();
-
-    let originalPosition;
-    const angle = THREE.MathUtils.degToRad(337.5);
-    const rotationMatrix = new THREE.Matrix4().makeRotationZ(angle);
-    if (centerAvailable) {
-      console.log(centerKoords);
-      originalPosition = new THREE.Vector3(
-        centerKoords.y,
-        centerKoords.z,
-        centerKoords.x
-      );
-    } else {
-      originalPosition = new THREE.Vector3(0.000005, 0, 0);
-    }
-
-    let newPosition = originalPosition.applyMatrix4(rotationMatrix);
-    console.log(newPosition);
-
-    await gsap.to(controls.target, {
-      x: newPosition.x,
-      y: newPosition.y,
-      z: newPosition.z,
-      duration: 1,
-      onUpdate: function () {
-        controls.update();
-      },
-    });
-
-    const cameraPosition = new THREE.Vector3(0.000005, 0, 0);
-
-    await gsap.to(camera.position, {
-      x: cameraPosition.x,
-      y: cameraPosition.y,
-      z: cameraPosition.z,
-      duration: 2,
-    });
-
-    console.log(showZodiacSelection);
-    if (showZodiacSelection) {
-      fadeIn(darkZodiacMaterial);
-    }
-    if (centerAvailable) {
-      customLookAtControls(centerKoords.y, centerKoords.z, centerKoords.x);
-    } else {
-      customLookAt(0, 0, 0);
-    }
-
-    selectedStar = {
-      id: 1,
-      x: 0.000005,
-      dist: 0,
-      mag: -26.7,
-      y: 0,
-      z: 0,
-      absmag: 4.85,
-      ci: 0.9,
-      proper: "Sun",
-      hip: 1,
-      wikiUrl: "https://de.wikipedia.org/wiki/Sonne",
-    };
-
-    if (lastRemovedStar != null) addStars([lastRemovedStar]);
-    lastRemovedStar = {
-      id: 1,
-      x: 0.000005,
-      dist: 0,
-      mag: -26.7,
-      y: 0,
-      z: 0,
-      absmag: 4.85,
-      ci: 0.9,
-      proper: "Sun",
-      hip: 1,
-      wikiUrl: "https://de.wikipedia.org/wiki/Sonne",
-    };
-
-    const sce = scene.children.reverse();
-    const sun = sce.find((child) => {
-      if (child.type === "Mesh") {
-        return child.userData.starData && child.userData.starData.id === 1;
-      }
-    });
-    scene.remove(sun);
-    disposeMaterial(sun);
-    toggleValue = false;
-  }
-
-  async function jumpToStar2(star) {
-    fadeOut(darkZodiacMaterial);
-    console.log(selectedStar);
-    console.log(star);
-    selectedStar = star;
-    const angle = THREE.MathUtils.degToRad(337.5);
-    const rotationMatrix = new THREE.Matrix4().makeRotationZ(angle);
-    let originalPosition = new THREE.Vector3(
-      selectedStar.y,
-      selectedStar.z,
-      selectedStar.x + 0.01
-    );
-
-    let newPosition = originalPosition.applyMatrix4(rotationMatrix);
-
-    // OrbitControls neu ausrichten
-    await gsap.to(controls.target, {
-      x: newPosition.x,
-      y: newPosition.y,
-      z: newPosition.z,
-      duration: 1,
-      onUpdate: function () {
-        controls.update();
-      },
-    });
-    const sce = scene.children.reverse();
-    const starToRemove = sce.find((child) => {
-      if (child.type === "Mesh") {
-        // console.log("-");
-        // console.log(child);
-        if (child.userData.starData.id === selectedStar.id) console.log("hit");
-        return (
-          child.userData.starData &&
-          child.userData.starData.id === selectedStar.id
-        );
-      }
-    });
-    selectedStar = {
-      ...selectedStar,
-      object: starToRemove,
-    };
-    console.log(starToRemove);
-    await gsap.to(camera.position, {
-      x: newPosition.x,
-      y: newPosition.y,
-      z: newPosition.z,
-      duration: 2,
-    });
-
-    // const a = new THREE.Vector3( 0, 0, 0 );
-    customLookAt(0, 0, 0);
-
-    if (selectedStar != lastRemovedStar) {
-      if (starToRemove) {
-        scene.remove(starToRemove);
-        disposeMaterial(starToRemove);
-      }
-      if (lastRemovedStar != null) {
-        // console.log("adding Stars", lastRemovedStar);
-        addStars([lastRemovedStar]);
-      }
-      if (selectedStar == lastRemovedStar) {
-        // console.log("nothing happens");
-      } else {
-        // console.log("selectedStar", selectedStar);
-        lastRemovedStar = selectedStar;
-        // console.log("lastRemoved", lastRemovedStar);
-      }
-    }
-
-    // scene.remove(starToRemove);
-    // disposeMaterial(starToRemove);
-  }
-
-  async function addAllLines() {
-    console.log(typeof arrays);
-    for (const key in arrays) {
-      if (arrays.hasOwnProperty(key)) {
-        // console.log(key, arrays[key]);
-        const array = arrays[key];
-        for (let i = 2; i < array.length - 1; i++) {
-          await add2ndLine(array[i], array[i + 1]);
-        }
-        scene.add(ZoddiacGroup);
-      }
-    }
-  }
-
-  async function add2ndLine(start, end) {
-    let geometry = new THREE.BufferGeometry();
-    let vertices = new Float32Array([
-      start.y,
-      start.z,
-      start.x,
-      end.y,
-      end.z,
-      end.x,
-    ]);
-
-    geometry.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
-    let line = new THREE.Line(geometry, darkZodiacMaterial);
-    line.renderOrder = 1;
-    ZoddiacGroup.add(line);
-  }
-
-  let zodiacWiki = "";
-  let currentMaterialIndex = 0;
-  let materials = [];
-  materials[0] = new THREE.LineBasicMaterial({
-    color: "#B8EEFF",
-    transparent: true,
-    opacity: 0,
-  });
-  materials[1] = new THREE.LineBasicMaterial({
-    color: "#B8EEFF",
-    transparent: true,
-    opacity: 0,
-  });
-  let lineGroups = [];
-  lineGroups[0] = new THREE.Group();
-  lineGroups[1] = new THREE.Group();
-
-  async function updateLines(arrayName) {
-    const previousMaterial = materials[currentMaterialIndex];
-    const previousLineGroup = lineGroups[currentMaterialIndex];
-    currentMaterialIndex = (currentMaterialIndex + 1) % 2;
-    const currentMaterial = materials[currentMaterialIndex];
-    const currentLineGroup = lineGroups[currentMaterialIndex];
-
-    if (previousLineGroup.children.length > 0) {
-      fadeOut(previousMaterial).then(() => {
-        previousLineGroup.clear();
-        scene.remove(previousLineGroup);
-      });
-    }
-
-    let array = arrays[arrayName];
-    zodiacWiki = array[0];
-    selectedArray = removeDuplicates(array);
-    centerKoords = array[1];
-    centerAvailable = true;
-
-    await customLookAtControls(centerKoords.y, centerKoords.z, centerKoords.x);
-    if (array) {
-      for (let i = 2; i < array.length - 1; i++) {
-        addLine(array[i], array[i + 1], currentMaterial, currentLineGroup);
-      }
-      scene.add(currentLineGroup);
-      await fadeIn(currentMaterial);
-    } else {
-      console.error("Unbekanntes Array:", arrayName);
-    }
-  }
-
-  function addLine(start, end, material, currentLineGroup) {
-    let geometry = new THREE.BufferGeometry();
-    let vertices = new Float32Array([
-      start.y,
-      start.z,
-      start.x,
-      end.y,
-      end.z,
-      end.x,
-    ]);
-
-    geometry.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
-    let line = new THREE.Line(geometry, material);
-    line.renderOrder = 2;
-    currentLineGroup.add(line);
-  }
-
-  function fadeIn(material) {
-    return new Promise((resolve) => {
-      new TWEEN.Tween(material)
-        .to({ opacity: 1 }, 1500)
-        .easing(TWEEN.Easing.Quadratic.In)
-        .onComplete(resolve)
-        .start();
-    });
-  }
-
-  function fadeOut(material) {
-    return new Promise((resolve) => {
-      new TWEEN.Tween(material)
-        .to({ opacity: 0 }, 1000)
-        .easing(TWEEN.Easing.Quadratic.Out)
-        .onComplete(resolve)
-        .start();
-    });
-  }
-
-  function moveToConstellation(newTarget) {
-    gsap.to(controls.target, {
-      x: newTarget.x,
-      y: newTarget.y,
-      z: newTarget.z,
-      duration: 2,
-      onUpdate: function () {
-        // Nach jedem Update der Position muss controls.update() aufgerufen werden, um die Änderungen anzuwenden
-        controls.update();
-      },
-    });
-  }
-
-  function removeDuplicates(array) {
-    const seenIds = new Map();
-    let filteredArray = array.filter((item) => {
-      if (item.id && !seenIds.has(item.id)) {
-        seenIds.set(item.id, true);
-        return true;
-      }
-      return false;
-    });
-    // console.log(constellationInfo);
-    return filteredArray;
-  }
-
-  function resetTest() {
-    // togglePov();
-    toggleValue = false;
-    if (centerAvailable)
-      customLookAtControls(centerKoords.y, centerKoords.z, centerKoords.x);
-    lineGroups[0].clear();
-    lineGroups[1].clear();
-    centerAvailable = false;
-  }
-
-  let showZodiacSelection = false;
-
-  function toggleZodiacSelectionContainer() {
-    showZodiacSelection = !showZodiacSelection;
-    if (showZodiacSelection) fadeIn(darkZodiacMaterial);
-    if (!showZodiacSelection) {
-      fadeOut(darkZodiacMaterial);
-      showzodiacInfosBox = false;
-      resetTest();
-    }
-  }
-
-  let infoContent = ""; // Inhalt für das zodiacInfosBox
-  let showzodiacInfosBox = false;
-  let showInfoBox = false; //steuert die Anzeige der lookAtStarInfoBox
-
-  function showInfo(element) {
-    // selectedArray = element;
-    console.log(element);
-    toggleValue = false;
-    updateLines(element);
-    infoContent = element;
-    showzodiacInfosBox = true;
-    showInfoBox = false;
-    if (!showZodiacSelection) {
-      showZodiacSelection = true;
-    }
-  }
-
-  function hideInfo() {
-    showzodiacInfosBox = false;
-  }
-
-  function adjustCoordinatesForSceneRotation(x, y, z) {
-    const angle = THREE.MathUtils.degToRad(337.5); // Negative für Drehung gegen den Uhrzeigersinn
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-
-    // Anwenden der Drehung
-    const newX = x * cos - y * sin;
-    const newY = x * sin + y * cos;
-    const newZ = z; // Z bleibt unverändert
-
-    return { x: newX, y: newY, z: newZ };
-  }
-
-  async function customLookAt(x, y, z) {
-    let targetCoordinates = adjustCoordinatesForSceneRotation(x, y, z);
-    const controlPosition = controls.target;
-    // console.log(CameraPosition);
-    // console.log("Kameraposition:", camera?.position.y);
-    // console.log("Ziel der OrbitControls:", controls?.target);
-
-    let dirVector = {
-      x: targetCoordinates.x - controlPosition.x,
-      y: targetCoordinates.y - controlPosition.y,
-      z: targetCoordinates.z - controlPosition.z,
-    };
-
-    let length = Math.sqrt(
-      dirVector.x ** 2 + dirVector.y ** 2 + dirVector.z ** 2
-    );
-
-    dirVector.x /= length;
-    dirVector.y /= length;
-    dirVector.z /= length;
-
-    const distance = 0.01;
-
-    let newPoint2 = {
-      x: controlPosition.x - dirVector.x * distance,
-      y: controlPosition.y - dirVector.y * distance,
-      z: controlPosition.z - dirVector.z * distance,
-    };
-    // console.log(newPoint2);
-    await gsap.to(camera.position, {
-      x: newPoint2.x,
-      y: newPoint2.y,
-      z: newPoint2.z,
-      duration: 2,
-    });
-    // camera.position.set(newPoint2.x, newPoint2.y, newPoint2.z);
-  }
-
-  function changeToPov() {
-    const cameraPosition = camera.position;
-    const controlPosition = controls.target;
-    // console.log("Kameraposition:", camera?.position);
-    // console.log("Ziel der OrbitControls:", controls?.target);
-
-    let dirVector = {
-      x: controlPosition.x - cameraPosition.x,
-      y: controlPosition.y - cameraPosition.y,
-      z: controlPosition.z - cameraPosition.z,
-    };
-
-    let length = Math.sqrt(
-      dirVector.x ** 2 + dirVector.y ** 2 + dirVector.z ** 2
-    );
-
-    dirVector.x /= length;
-    dirVector.y /= length;
-    dirVector.z /= length;
-
-    const distance = 0.01;
-    let newPoint1 = {
-      x: cameraPosition.x + dirVector.x * distance,
-      y: cameraPosition.y + dirVector.y * distance,
-      z: cameraPosition.z + dirVector.z * distance,
-    };
-
-    // console.log(newPoint1);
-    moveToConstellation(
-      new THREE.Vector3(newPoint1.x, newPoint1.y, newPoint1.z)
-    );
-  }
-
-  function togglePov() {
-    //false == Pov-pov && true == orbit
-    // const distande = camera.position.distanceTo(new THREE.Vector3(0,0,0));
-    // console.log(distande)
-    toggleValue = !toggleValue;
-    if (toggleValue === true) {
-      fadeOut(darkZodiacMaterial);
-      // console.log("using  Orbit");
-      let targetCoordinates = adjustCoordinatesForSceneRotation(
-        centerKoords.y,
-        centerKoords.z,
-        centerKoords.x
-      );
-      moveToConstellation(
-        new THREE.Vector3(
-          targetCoordinates.x,
-          targetCoordinates.y,
-          targetCoordinates.z
-        )
-      );
-    } else {
-      // console.log("using POV");
-      changeToPov();
-    }
-  }
-  let name;
-
-  async function submit() {
-    const sce = scene.children.reverse();
-    const lowerName = name.toLowerCase();
-    name = "Suche nach Stern";
-    console.log(lowerName);
-    const starResult = await sce.find((child) => {
-      if (child.type === "Mesh") {
-        console.log(child);
-        let flamConCombined;
-        let bayerConCombined;
-        if (child.userData.starData.flam && child.userData.starData.genitive) {
-          const flam = child.userData.starData.flam.toString();
-          const lowerCon = child.userData.starData.genitive.toLowerCase();
-          flamConCombined = `${flam} ${lowerCon}`;
-          console.log(flamConCombined);
-        }
-        if (child.userData.starData.bayer && child.userData.starData.genitive) {
-          const bayer = child.userData.starData.bayer.toString().toLowerCase();
-          const lowerCon = child.userData.starData.genitive.toLowerCase();
-          bayerConCombined = `${bayer} ${lowerCon}`;
-        }
-        const starName = child.userData.starData.proper?.toLowerCase();
-        return (
-          child.userData.starData &&
-          (starName == lowerName ||
-            lowerName === flamConCombined ||
-            lowerName === bayerConCombined)
-        );
-      }
-    });
-    if (starResult && starResult.userData && starResult.userData.starData) {
-      selectedStar = {
-        ...starResult.userData.starData,
-        object: starResult,
-      };
-      customLookAtControls(selectedStar.y, selectedStar.z, selectedStar.x);
-      showInfoBox = true; // Info-Box anzeigen, wenn ein Stern angeklickt wird
-      showzodiacInfosBox = false;
-      showSearch = false;
-      name = null;
-    } else {
-      console.log("Kein passender Stern gefunden.");
-      name = null;
-      // Zusätzliche Logik hier, wenn kein Stern gefunden wurde
-    }
-  }
-
-  function handleKeyPress(event) {
-    if (event.keyCode === 13) {
-      submit();
-    }
-  }
-
-  import constellation from "./assets/constel.svg";
-  import SunIcon from "./assets/sun.svg";
-  import Fische from "./assets/Fische.svg";
-  import Jungfrau from "./assets/Jungfrau.svg";
-  import Krebs from "./assets/Krebs.svg";
-  import Löwe from "./assets/Löwe.svg";
-  import Schütze from "./assets/Schütze.svg";
-  import Skorpion from "./assets/Skorpion.svg";
-  import Stier from "./assets/Stier.svg";
-  import Waage from "./assets/Waage.svg";
-  import Wassermann from "./assets/Wassermann.svg";
-  import Widder from "./assets/Widder.svg";
-  import Zwillinge from "./assets/Zwillinge.svg";
-  import Steinbock from "./assets/Steinbock.svg";
-  import Teleskop from "./assets/Teleskop.svg";
-  import Lupe from "./assets/Lupe.svg";
-  import Erde from "./assets/Erde.svg";
-  import ErdeMitAuge from "./assets/Erde_mit_Auge.svg";
-  import constellationX from "./assets/constelX.svg";
-  import { draw } from "svelte/transition";
-  import { clearcoatRoughness } from "three/examples/jsm/nodes/Nodes.js";
-  import Orion from "./assets/Orion.svg";
-  import kleinerBär from "./assets/kleinerBär.svg";
-  import großerBär from "./assets/großerBär.svg";
-  import Kassiopaia from "./assets/Kassiopaia.svg";
-  import Schlangenträger from "./assets/Schlangenträger.svg";
-  import großerWagen from "./assets/großerWagen.svg";
-  import eye from "./assets/eye.svg";
-  import location from "./assets/location.svg";
-
-  let headerIndex = 0;
-  const headerMappings = [
-    { key: "id", label: "ID" },
-    { key: "proper", label: "Proper" },
-    { key: "hip", label: "HIP" },
-  ];
-
-  // function toggleinfoBoxHeader() {
-  //   headerIndex = (headerIndex + 1) % headerMappings.length;
-  // }
-
-  //infoBoxLookAtStarTitle
-  $: currentHeader = selectedStar.proper
-    ? `${selectedStar.proper}`
-    : selectedStar.bayer
-      ? `<${selectedStar.bayer} ${selectedStar.genitive}`
-      : selectedStar.flam
-        ? `${selectedStar.flam} ${selectedStar.genitive}`
-        : `${selectedStar.hip}`;
-  // lastRemovedStar
-  $: currentHeaderLastRemoved =
-    lastRemovedStar?.proper || lastRemovedStar?.object.userData.starData.proper
-      ? `${lastRemovedStar?.proper || lastRemovedStar?.object.userData.starData.proper}`
-      : lastRemovedStar?.bayer ||
-          lastRemovedStar?.object.userData.starData.bayer
-        ? `${lastRemovedStar?.bayer || lastRemovedStar?.object.userData.starData.bayer} ${lastRemovedStar?.genitive || lastRemovedStar?.object.userData.starData.genitive}`
-        : lastRemovedStar?.flam ||
-            lastRemovedStar?.object.userData.starData.flam
-          ? `${lastRemovedStar?.flam || lastRemovedStar?.object.userData.starData.flam} ${lastRemovedStar?.genitive || lastRemovedStar?.object.userData.starData.genitive}`
-          : `${lastRemovedStar?.hip || lastRemovedStar?.object.userData.starData.hip}`;
-
-  function toggleinfoBoxHeaderLastRemoved() {
-    headerIndex = (headerIndex + 1) % headerMappings.length;
-  }
-
-  let showSearch = false;
-  let searchRef;
-
-  function toggleSearch(event) {
-    showSearch = !showSearch;
-    event.stopPropagation(); // Verhindert das Auslösen von handleOutsideClick beim ersten Klick
-
-    if (showSearch) {
-      // Fügt einen Event-Listener hinzu, wenn die Suchleiste gezeigt wird
-      setTimeout(() => window.addEventListener("click", handleOutsideClick), 0);
-    }
-  }
-
-  function handleOutsideClick(event) {
-    if (searchRef && !searchRef.contains(event.target)) {
-      showSearch = false;
-      window.removeEventListener("click", handleOutsideClick);
-    }
-  }
-
-  async function customLookAtControls(x, y, z) {
-    let targetCoordinates = adjustCoordinatesForSceneRotation(x, y, z);
-    const controlPosition = camera.position;
-    // console.log(CameraPosition);
-    // console.log("Kameraposition:", camera?.position);
-    // console.log("Ziel der OrbitControls:", controls?.target);
-
-    let dirVector = {
-      x: targetCoordinates.x - controlPosition.x,
-      y: targetCoordinates.y - controlPosition.y,
-      z: targetCoordinates.z - controlPosition.z,
-    };
-
-    let length = Math.sqrt(
-      dirVector.x ** 2 + dirVector.y ** 2 + dirVector.z ** 2
-    );
-
-    dirVector.x /= length;
-    dirVector.y /= length;
-    dirVector.z /= length;
-
-    const distance = 0.01;
-
-    let newPoint2 = {
-      x: controlPosition.x + dirVector.x * distance,
-      y: controlPosition.y + dirVector.y * distance,
-      z: controlPosition.z + dirVector.z * distance,
-    };
-    console.log(newPoint2);
-    gsap.to(controls.target, {
-      x: newPoint2.x,
-      y: newPoint2.y,
-      z: newPoint2.z,
-      duration: 1,
-      onUpdate: function () {
-        controls.update();
-      },
-    });
-  }
-
-  async function lookAtSun() {
-    const center = new THREE.Vector3(0, 0, 0); // Zentralpunkt, der betrachtet wird
-    const distance = camera.position.distanceTo(center); // Distanz von der Kamera zum Zentrum
-    const sce = scene.children.reverse();
-    const sun = sce.find((child) => {
-      if (child.type === "Mesh") {
-        // console.log("-");
-        if (child.userData.starData.id === 1) console.log("hit");
-        return child.userData.starData && child.userData.starData.id === 1;
-      }
-    });
-
-    if (sun) {
-      const originalColor = sun.material.color.clone();
-      const originalEmissive = sun.material.emissive.clone();
-
-      sun.material.color.set(0xff0000);
-      sun.material.emissive.set(0xff0000);
-
-      setTimeout(() => {
-        sun.material.color.copy(originalColor);
-        sun.material.emissive.copy(originalEmissive);
-      }, 2000);
-    }
-
-    if (distance > 1 && sun === undefined) {
-      const Sonne = {
-        id: 1,
-        x: 0.000005,
-        dist: 0,
-        mag: -26.7,
-        y: 0,
-        z: 0,
-        absmag: 4.85,
-        ci: 0.9,
-        proper: "Sun",
-        hip: 1,
-        wikiUrl: "https://de.wikipedia.org/wiki/Sonne",
-      };
-      addStars([Sonne]);
-      lastRemovedStar = null;
-    } else if (distance > 1 && sun) {
-      // console.log(
-      //   "Kamera befindet sich außerhalb des Radius von 10 Einheiten um das Zentrum, aber Sonne existiert bereits."
-      // );
-      // Optional: Führe eine andere Aktion aus oder mache nichts
-    } else {
-      // console.log(
-      //   "Kamera befindet sich innerhalb des Radius von 10 Einheiten um das Zentrum"
-      // );
-    }
-    customLookAtControls(0, 0, 0);
-  }
-
-  function getGenitive(con) {
-    const constellation = constellations.find((c) => c.abbr_IAU === con);
-    return constellation ? constellation.genitive : "Unbekannt";
-  }
-
-  let lookingAtStar;
+  $: mobileStars = selected ? [...selected.stars].sort((a, b) => (b.id === here.id) - (a.id === here.id)) : [];
 </script>
 
-<!-- HTML -->
-<main>
-  <div id="tooltip">Tooltip</div>
+<svelte:window on:keydown={onKeydown} />
 
-  <div
-    id="zodiacInfosBox"
+<main class:is-mobile={mobile} aria-busy={status === "loading"}>
+  <canvas class="sky" bind:this={skyCanvas} aria-hidden="true"></canvas>
+  <!-- svelte-ignore a11y-no-noninteractive-tabindex -->
+  <canvas
     class="overlay"
-    style="display: {showzodiacInfosBox ? 'flex' : 'none'} !important;"
-  >
-    <!-- Stellen Sie sicher, dass alle Inhalte hier innerhalb sind -->
-    <div class="zodiacStarLinksHeader" id="zodiacInfosBoxName">
-      {infoContent}
-      <button
-        id="wikiLinkButton"
-        on:click|stopPropagation={() => window.open(zodiacWiki, "_blank")}
-        >Wikipedia</button
-      >
+    bind:this={overlayCanvas}
+    tabindex="0"
+    role="application"
+    aria-label="Sternenhimmel. Mit den Pfeiltasten umschauen, mit Plus und Minus zoomen."
+  ></canvas>
+
+  {#if status === "loading"}
+    <p class="notice" role="status">Sterne werden geladen</p>
+  {:else if status === "error"}
+    <div class="notice" role="alert">
+      <p>Die Sterndaten sind gerade nicht erreichbar.</p>
+      <button class="button button--primary" on:click={load}>Noch einmal versuchen</button>
     </div>
-    <div class="zodiacContent">
-      <!-- Diese Klasse dient zur Abgrenzung des Inhaltsbereichs -->
-      {#if selectedArray && selectedArray.length > 0}
-        {#each selectedArray as star}
-          <div id="flexZodiac">
-            <p>
-              {star?.proper
-                ? `${star?.proper}`
-                : star?.bayer
-                  ? `${star?.bayer} ${getGenitive(star.con)}`
-                  : star?.flam
-                    ? `${star?.flam} ${getGenitive(star.con)}`
-                    : `${star?.hip}`}
-            </p>
-            <div>
-              <button
-                class="jumpToStar2Button"
-                on:click|stopPropagation={() => {
-                  jumpToStar2(star);
-                }}
-              >
-                <img class="svgIcon" src={location} alt="Steinbock" />
-              </button>
-              <button
-                class="jumpToStar2Button"
-                on:click|stopPropagation={() => {
-                  customLookAtControls(star.y, star.z, star.x);
-                }}><img class="svgIcon" src={eye} alt="Steinbock" /></button
-              >
+  {:else if mobile}
+    <div class="topbar">
+      <button class="chip" on:click={() => pickFromSky(here)} aria-label="Dein Standort: {here.name}">
+        <span class="dot" class:dot--star={!atSun}></span>{here.name}
+      </button>
+      <div class="topbar__actions">
+        {#if !atSun}
+          <button class="chip chip--icon" on:click={() => lookAt(SUN)} aria-label="Sonne ansehen"><BaseIcon name="sun" /></button>
+        {/if}
+        {#if selected}
+          <button
+            class="chip chip--icon"
+            class:is-on={orbiting}
+            aria-pressed={orbiting}
+            on:click={orbiting ? lookAround : orbit}
+            aria-label="Sternbild umkreisen"><BaseIcon name="orbit" /></button
+          >
+        {/if}
+        <button class="chip chip--icon" on:click={openSearch} aria-label="Stern suchen"><BaseIcon name="search" /></button>
+      </div>
+    </div>
+
+    <section class="panel sheet" bind:clientHeight={sheetHeight} aria-label="Auswahl">
+      <button
+        class="sheet__grab"
+        on:click={() => (sheetOpen = !sheetOpen)}
+        aria-expanded={sheetOpen}
+        aria-label={sheetOpen ? "Feld einklappen" : "Feld ausklappen"}><span></span></button
+      >
+      {#if searching}
+        <div class="head">
+          <h1>Stern suchen</h1>
+          <button class="icon-button" on:click={closeSearch} aria-label="Suche schließen"><BaseIcon name="close" /></button>
+        </div>
+        {#if sheetOpen}
+          <form class="search" role="search" on:submit|preventDefault={() => results[0] && lookAt(results[0])}>
+            <BaseIcon name="search" />
+            <input bind:this={searchInput} bind:value={query} type="search" placeholder="Zum Beispiel Regulus" aria-label="Name des Sterns" autocomplete="off" />
+          </form>
+          <ul class="sheet__scroll">
+            {#each results as star (star.id)}
+              <li>
+                <button class="row" on:click={() => lookAt(star)}>
+                  <span class="row__name">{star.name}</span><span class="row__value">{lightyears(star)} Lj.</span>
+                </button>
+              </li>
+            {:else}
+              {#if query}<li class="empty">Kein Stern mit diesem Namen gefunden.</li>{/if}
+            {/each}
+          </ul>
+        {/if}
+      {:else if picked}
+        <div class="head">
+          <h1>{picked.name}</h1>
+          <button class="icon-button" on:click={() => (picked = null)} aria-label="Stern schließen"><BaseIcon name="close" /></button>
+        </div>
+        {#if sheetOpen}
+          <div class="sheet__body">
+            <dl>
+              {#if picked.constellation}<dt>Sternbild</dt><dd>{picked.constellation}</dd>{/if}
+              {#if picked.id !== SUN.id}<dt>Entfernung zur Sonne</dt><dd>{lightyears(picked)} Lichtjahre</dd>{/if}
+              <dt>Scheinbare Helligkeit</dt><dd>{magnitude(picked.mag)}</dd>
+              <dt>Absolute Helligkeit</dt><dd>{magnitude(picked.absmag)}</dd>
+            </dl>
+            <div class="actions">
+              {#if picked.id !== here.id}
+                <button class="button button--primary" on:click={() => jump(picked)}><BaseIcon name="jump" />Hinspringen</button>
+              {/if}
+              {#if picked.wikiUrl}
+                <a class="button" href={picked.wikiUrl} target="_blank" rel="noopener noreferrer">Wikipedia</a>
+              {/if}
             </div>
           </div>
-        {/each}
-      {/if}
-    </div>
-  </div>
-
-  <div
-    id="zodiacSelectionContainer"
-    style="--translateX: {showZodiacSelection ? '0%' : '-100%'};"
-  >
-    <div id="zodiacSelectionOverlay">
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Steinbock")}
-        ><img class="svgIcon" src={Steinbock} alt="Steinbock" />
-        <span>Capricorn</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Wassermann")}
-        ><img class="svgIcon" src={Wassermann} alt="Wassermann" />
-        <span>Aquarius</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Fische")}
-        ><img class="svgIcon" src={Fische} alt="Fische" />
-        <span>Pisces</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Widder")}
-        ><img class="svgIcon" src={Widder} alt="Widder" />
-        <span>Aries</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Stier")}
-        ><img class="svgIcon" src={Stier} alt="Stier" /> <span>Taurus</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Zwilling")}
-        ><img class="svgIcon" src={Zwillinge} alt="Zwilling" />
-        <span>Gemini</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Krebs")}
-        ><img class="svgIcon" src={Krebs} alt="Krebs" /> <span>Cancer</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Löwe")}
-        ><img class="svgIcon" src={Löwe} alt="Löwe" /> <span>Leo</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Jungfrau")}
-        ><img class="svgIcon" src={Jungfrau} alt="Jungfrau" />
-        <span>Virgo</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Waage")}
-        ><img class="svgIcon" src={Waage} alt="Waage" /> <span>Libra</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Skorpion")}
-        ><img class="svgIcon" src={Skorpion} alt="Skorpion" />
-        <span>Scorpio</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Schütze")}
-        ><img class="svgIcon" src={Schütze} alt="Schütze" />
-        <span>Sagittarius</span>
-      </button>
-      <div id="spacer">
-        <p>-</p>
-      </div>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Schlangenträger")}
-        ><img class="svgIcon" src={Schlangenträger} alt="Schlangenträger" />
-        <span>Ophiuchus</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("kleinerBär")}
-        ><img class="svgIcon" src={kleinerBär} alt="kleinerBär" />
-        <span>kleiner Bär</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("GroßerBär")}
-        ><img class="svgIcon" src={großerBär} alt="großerBär" />
-        <span>großer Bär</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Orion")}
-        ><img class="svgIcon" src={Orion} alt="Orion" />
-        <span>Orion</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("GroßerWagen")}
-        ><img class="svgIcon" src={großerWagen} alt="GroßerWagen" />
-        <span>großer Wagen</span>
-      </button>
-      <button
-        class="zodiacButtons"
-        on:click|stopPropagation={() => showInfo("Kassiopaia")}
-        ><img class="svgIcon" src={Kassiopaia} alt="Kassiopaia" />
-        <span>Kassiopaia</span>
-      </button>
-      <!-- more -->
-      <!-- ansicht in raster -->
-    </div>
-    <!-- <button class="quickSelectButtons" on:click={() => resetTest()}
-      ><img class="svgIcon" src={constellation} alt="reset to sun" /></button
-    > -->
-    <div
-      id="searchBar"
-      bind:this={searchRef}
-      style="display: {showSearch ? 'flex' : 'none'};"
-    >
-      <input
-        bind:value={name}
-        placeholder="enter name of star"
-        on:keyup={handleKeyPress}
-      />
-      <button on:click|stopPropagation={submit}>Submit</button>
-    </div>
-    <!-- quickBar -->
-    <div id="quickSelectBar">
-      <button
-        class="quickSelectButtons"
-        on:click={toggleZodiacSelectionContainer}
-      >
-        {#if showZodiacSelection}
-          <img
-            class="quickSelectIcons"
-            src={constellationX}
-            alt="Toggle visibility"
-          />
-        {:else}
-          <img
-            class="quickSelectIcons"
-            src={constellation}
-            alt="Toggle visibility"
-          />
         {/if}
-      </button>
-      <button class="quickSelectButtons" on:click|stopPropagation={returnToSun}>
-        <img class="quickSelectIcons" src={Erde} alt="Return to Sun" />
-      </button>
-      <button class="quickSelectButtons" on:click|stopPropagation={lookAtSun}>
-        <!-- <button class="quickSelectButtons" on:click|stopPropagation={() => customLookAtControls(0,0,0)}> -->
-        <img class="quickSelectIcons" src={ErdeMitAuge} alt="Look at Sun" />
-      </button>
-      <button
-        class="quickSelectButtons"
-        on:click|stopPropagation={toggleSearch}
-      >
-        <img class="quickSelectIcons" src={Lupe} alt="searchbar" />
-      </button>
-    </div>
-  </div>
-  <!-- infobox -->
-  <div
-    class="infoBoxLookAtStarTitle"
-    style="display: {showInfoBox ? 'block' : 'none'}; !important;"
-  >
-    <div class="infoBoxHeader">
-      {currentHeader}
-    </div>
-    <!-- weitere infos -->
-    <p>Apparent Magnitude : {selectedStar.mag}</p>
-    <p>
-      Distance: {selectedStar.dist == 0
-        ? "-"
-        : (selectedStar.dist * 3.26).toFixed(2)} Lichtjahre
-    </p>
-    <p>
-      Constellation: {selectedStar.con == undefined ? "-" : selectedStar.con}
-    </p>
-    <p>Absolute Magnitude: {selectedStar.absmag}</p>
+      {:else if selected}
+        <div class="head">
+          <h1>{selected.name}</h1>
+          <button class="icon-button" on:click={closeConstellation} aria-label="Sternbild schließen"><BaseIcon name="close" /></button>
+        </div>
+        {#if sheetOpen}
+          <p class="lead">{describe(selected, here).split(". ")[0].replace(/\.?$/, ".")}</p>
+          {#key here.id}
+          <ul class="sheet__scroll sheet__scroll--stars">
+            {#each mobileStars as star (star.id)}
+              <li class="star">
+                <button class="star__name" on:click={() => pickFromSky(star)}>{star.name}</button>
+                <span class="star__distance">{lightyears(star)} Lj.</span>
+                {#if star.id === here.id}
+                  <span class="star__here">Du bist hier</span>
+                {:else}
+                  <button class="icon-button" on:click={() => lookAt(star)} aria-label="{star.name} ansehen"><BaseIcon name="look" /></button>
+                  <button class="icon-button icon-button--accent" on:click={() => jump(star)} aria-label="Zu {star.name} springen"><BaseIcon name="jump" /></button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          {/key}
+        {/if}
+      {:else}
+        <div class="head"><h1>Sternbild wählen</h1></div>
+        {#if sheetOpen}
+          <div class="segment segment--wide">
+            {#each groups as { id, short }}
+              <button class:is-on={group === id} aria-pressed={group === id} on:click={() => (group = id)}>{short}</button>
+            {/each}
+          </div>
+          <ul class="grid">
+            {#each groups.find(({ id }) => id === group).items as { key, name } (key)}
+              <li>
+                <button class="cell" on:click={() => selectConstellation(key)}>
+                  <ConstellationFigure segments={constellations[key].segments} width={64} height={50} stroke={1.4} radius={1.7} padding={3} />
+                  {name}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {/if}
+      {#if !atSun && !picked && !searching}
+        <div class="sheet__foot">
+          <button class="button" on:click={() => jump(SUN)}><BaseIcon name="back" />Zurück zur Sonne</button>
+        </div>
+      {/if}
+    </section>
+  {:else}
+    {#if listOpen}
+      <nav class="panel rail" aria-label="Sternbilder">
+        <div class="rail__head">
+          <h1>JumpStar</h1>
+          <button class="icon-button" on:click={() => (listOpen = false)} aria-label="Liste und Linien ausblenden" title="Liste und Linien ausblenden"><BaseIcon name="list-close" /></button>
+        </div>
+        <form class="search" role="search" on:submit|preventDefault={() => results[0] && lookAt(results[0])}>
+          <BaseIcon name="search" />
+          <input bind:value={query} type="search" placeholder="Stern suchen" aria-label="Stern suchen" autocomplete="off" />
+        </form>
+        <div class="rail__scroll">
+          {#if query.trim()}
+            <h2 class="caption">Sterne</h2>
+            <ul>
+              {#each results as star (star.id)}
+                <li>
+                  <button class="row" class:is-on={picked?.id === star.id} on:click={() => lookAt(star)}>
+                    <span class="row__name">{star.name}</span><span class="row__value">{lightyears(star)} Lj.</span>
+                  </button>
+                </li>
+              {:else}
+                <li class="empty">Kein Stern mit diesem Namen gefunden.</li>
+              {/each}
+            </ul>
+          {:else}
+            {#each groups as { id, title, items } (id)}
+              <h2 class="caption">{title}</h2>
+              <ul>
+                {#each items as { key, name } (key)}
+                  <li>
+                    <button class="row" class:is-on={selected?.key === key} aria-pressed={selected?.key === key} on:click={() => selectConstellation(key)}>
+                      <ConstellationFigure segments={constellations[key].segments} width={34} height={30} />{name}
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            {/each}
+          {/if}
+        </div>
+      </nav>
+    {:else}
+      <button class="chip chip--icon reopen" on:click={() => (listOpen = true)} aria-label="Liste und Linien einblenden" title="Liste und Linien einblenden"><BaseIcon name="list-open" /></button>
+    {/if}
 
-    <button id="jumpButton" on:click|stopPropagation={jumpToStar}>Jump</button>
-    <button
-      id="wikiLinkButton"
-      on:click|stopPropagation={() =>
-        window.open(selectedStar.wikiUrl, "_blank")}>Wikipedia</button
-    >
-  </div>
+    {#if selected}
+      <section class="panel details" aria-label="Sternbild {selected.name}">
+        <div class="head">
+          <h1>{selected.name}</h1>
+          <button class="icon-button" on:click={closeConstellation} aria-label="Sternbild schließen"><BaseIcon name="close" /></button>
+        </div>
+        <p class="lead">{describe(selected, here)}</p>
+        {#if !atSun}
+          <figure class="reference">
+            <figcaption>Von der Sonne aus</figcaption>
+            <ConstellationFigure segments={selected.segments} width={280} height={120} stroke={1.75} radius={2.6} padding={8} />
+          </figure>
+        {/if}
+        <div class="caption caption--columns"><span>Sterne</span><span>Entfernung zur Sonne</span></div>
+        <ul class="details__scroll">
+          {#each selected.stars as star (star.id)}
+            <li class="star" class:is-on={picked?.id === star.id}>
+              <button class="star__name" on:click={() => pickFromSky(star)}>{star.name}</button>
+              <span class="star__distance">{lightyears(star)} Lj.</span>
+              {#if star.id === here.id}
+                <span class="star__here">Du bist hier</span>
+              {:else}
+                <button class="icon-button" on:click={() => lookAt(star)} aria-label="{star.name} ansehen" title="Ansehen"><BaseIcon name="look" /></button>
+                <button class="icon-button icon-button--accent" on:click={() => jump(star)} aria-label="Zu {star.name} springen" title="Hinspringen"><BaseIcon name="jump" /></button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        <a class="link" href={selected.wiki} target="_blank" rel="noopener noreferrer"><BaseIcon name="external" size="1.125rem" />Wikipedia</a>
+      </section>
+    {/if}
 
-  <div
-    class="infoBoxPosition"
-    style="display: {showCurrentInfosBox ? 'block' : 'none'} !important;"
-  >
-    <div class="currentPosition">
-      {currentHeaderLastRemoved}
-      <button
-        id="wikiLinkButton2"
-        on:click|stopPropagation={() =>
-          window.open(lastRemovedStar.wikiUrl, "_blank")}>Wikipedia</button
-      >
-    </div>
-    <div style="display: flex; flex-direction: row; ">
-      <div
-        style="display: flex;
-    flex-direction: column;
-    align-items: start; "
-      >
-        <p style="margin-bottom: -10px;">
-          Apperente Magnitude: {lastRemovedStar.mag}
-        </p>
-        <p style="margin-bottom: 5px;">
-          Distance: {lastRemovedStar.dist == 0
-            ? "-"
-            : (lastRemovedStar.dist * 3.26).toFixed(2)} Lightyears
-        </p>
-      </div>
-      <div
-        style="margin-left:20px; display: flex;
-    flex-direction: column;
-    align-items: start;"
-      >
-        <p style="margin-bottom: -10px;">
-          Konstellation: {lastRemovedStar.con == undefined
-            ? "-"
-            : lastRemovedStar.con}
-        </p>
-        <p style="margin-bottom: 5px;">
-          Absolute Magnitude: {lastRemovedStar.absmag}
-        </p>
-      </div>
-    </div>
-  </div>
+    <section class="panel location" class:location--wide={!listOpen} aria-label="Dein Standort">
+      <button class="location__place" on:click={() => pickFromSky(here)} title="Angaben zu {here.name}">
+        <span class="dot" class:dot--star={!atSun}></span>
+        <span><small>Dein Standort</small>{here.name}</span>
+      </button>
+      {#if selected}
+        <div class="segment">
+          <button class:is-on={!orbiting} aria-pressed={!orbiting} on:click={() => orbiting && lookAround()}><BaseIcon name="look" size="1.125rem" />Umschauen</button>
+          <button class:is-on={orbiting} aria-pressed={orbiting} on:click={() => !orbiting && orbit()}><BaseIcon name="orbit" size="1.125rem" />Umkreisen</button>
+        </div>
+      {/if}
+      {#if !atSun}
+        <button class="button" on:click={() => lookAt(SUN)} aria-label="Sonne ansehen" title="Sonne ansehen"><BaseIcon name="sun" size="1.125rem" /><span>Sonne ansehen</span></button>
+        <button class="button" on:click={() => jump(SUN)} aria-label="Zurück zur Sonne" title="Zurück zur Sonne"><BaseIcon name="back" size="1.125rem" /><span>Zurück zur Sonne</span></button>
+      {/if}
+    </section>
 
-  <div
-    id="togglePovButton"
-    style="display: {centerAvailable ? 'block' : 'none'}"
-  >
-    <button id="tglbtn" on:click|stopPropagation={togglePov}>
-      {toggleValue ? "Orbit" : "POV"}
-    </button>
-  </div>
+    {#if picked}
+      <section class="panel card" bind:clientWidth={cardWidth} bind:clientHeight={cardHeight} style="transform: translate({cardX}px, {cardY}px)" aria-label="Stern {picked.name}">
+        <h1>{picked.name}</h1>
+        <dl>
+          {#if picked.constellation}<dt>Sternbild</dt><dd>{picked.constellation}</dd>{/if}
+          {#if picked.id !== SUN.id}<dt>Entfernung zur Sonne</dt><dd>{lightyears(picked)} Lichtjahre</dd>{/if}
+          <dt>Scheinbare Helligkeit</dt><dd>{magnitude(picked.mag)}</dd>
+          <dt>Absolute Helligkeit</dt><dd>{magnitude(picked.absmag)}</dd>
+        </dl>
+        <div class="actions">
+          {#if picked.id !== here.id}
+            <button class="button button--primary" on:click={() => jump(picked)}><BaseIcon name="jump" size="1.125rem" />Hinspringen</button>
+          {/if}
+          {#if picked.wikiUrl}
+            <a class="button" href={picked.wikiUrl} target="_blank" rel="noopener noreferrer">Wikipedia</a>
+          {/if}
+        </div>
+      </section>
+    {/if}
+  {/if}
 </main>
 
-<!-- CSS -->
-
-<svelte:head>
-  <style>
-    body {
-      margin: 0;
-      min-width: 0px;
-      width: 0px !important;
-    }
-    canvas {
-      display: block;
-    }
-  </style>
-</svelte:head>
-
 <style>
-  p {
-    color: white;
-  }
-  #flexZodiac {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-between;
-    align-items: center;
-    /* background-color: rgba(166, 166, 166, 0.093);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px); */
-    border-radius: 8px;
-    border: 1px solid rgba(72, 72, 72, 0.248);
-    margin-bottom: 10px;
-    padding: 20px;
-    padding-top: 3px;
-    padding-bottom: 3px;
-  }
-  /* CSS */
-  #spacer {
-    height: 1px;
-    border: 1px solid darkgray;
-    background-color: darkgray;
-    border-radius: 8px;
-    width: 90%;
-    align-self: center;
-  }
   main {
+    position: fixed;
+    inset: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .sky,
+  .overlay {
     position: absolute;
+    inset: 0;
+    display: block;
     width: 100%;
-    /* border: 2px solid pink;   */
-    display: flex;
-    /* height: 98vh; */
-    align-items: end;
-    /* justify-content: center; */
+    height: 100%;
   }
-
-  #tglbtn {
-    background-color: transparent;
-    padding: 20px;
-    border: none;
-    font-size: 22px;
-    color: white;
+  .overlay {
+    touch-action: none;
+    cursor: grab;
   }
-
-  #tglbtn:hover {
-    background-color: rgba(255, 255, 255, 0.2);
-  }
-
-  #togglePovButton {
+  .panel {
     position: absolute;
-    top: 0;
-    height: 70px;
-    width: 100px;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 100;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    background-color: rgba(166, 166, 166, 0.093);
-    border-radius: 0;
-    border-bottom-right-radius: 8px;
-    border-bottom-left-radius: 8px;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+    z-index: var(--z-ui);
+    background: var(--surface-panel);
+    border: var(--border-width) solid var(--border-panel);
+    border-radius: var(--radius-4);
   }
-
-  #quickSelectBar {
-    padding-left: 10px;
-    padding-right: 10px;
-    background-color: rgba(166, 166, 166, 0.093);
-    color: white;
-    max-height: 70px;
-    /* border-bottom-right-radius: 10px; */
-    margin: 0;
-    display: flex;
-    /* gap: 10px; */
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    /* border-top-right-radius: 8px; */
-    border-bottom-right-radius: 8px;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-  }
-
-  .quickSelectButtons {
-    padding: 20px;
-    background-color: transparent;
-    width: 100%;
-    margin-bottom: 5px;
-    border: none;
-  }
-
-  .quickSelectButtons:hover {
-    background-color: rgba(
-      255,
-      255,
-      255,
-      0.2
-    ); /* Hervorhebung beim Darüberfahren */
-  }
-
-  /* icons */
-  .quickSelectIcons {
-    width: 35px;
-    height: 35px;
-  }
-
-  #searchBar {
+  .notice {
     position: absolute;
-    top: 82px;
-    left: 10px;
+    inset: 0;
+    margin: auto;
+    width: fit-content;
+    height: fit-content;
+    display: grid;
+    justify-items: center;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    font-size: var(--font-size-md);
+    text-align: center;
+    color: var(--text-soft);
+  }
+
+  /* Liste links */
+  .rail {
+    left: var(--panel-inset);
+    top: var(--panel-inset);
+    bottom: var(--panel-inset);
+    width: var(--rail-width);
     display: flex;
-    flex-direction: row;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .rail__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+  }
+  .rail__head h1 {
+    font-size: var(--font-size-lg);
+    line-height: var(--line-height-title);
+  }
+  .rail__scroll,
+  .details__scroll,
+  .sheet__scroll {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--grabber) transparent;
+  }
+  .rail__scroll {
+    padding-bottom: var(--space-3);
+  }
+  .reopen {
+    position: absolute;
+    left: var(--panel-inset);
+    top: var(--panel-inset);
+    z-index: var(--z-ui);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    height: var(--control-height);
+    flex: none;
+    margin: 0 var(--space-3) var(--space-2);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-2);
+    background: var(--surface-field);
+    color: var(--text-muted);
+  }
+  .search:focus-within {
+    outline: var(--border-width-focus) solid var(--focus-ring);
+    color: var(--text-main);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--text-main);
+  }
+  .search input::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+  .caption {
+    padding: var(--space-3) var(--space-5) var(--space-1);
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .caption--columns {
+    display: flex;
+    justify-content: space-between;
+    padding-right: 6.25rem;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: calc(100% - 2 * var(--space-2));
+    height: var(--control-height);
+    margin: 0 var(--space-2);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-2);
+    font-weight: 500;
+  }
+  .row.is-on,
+  .star.is-on {
+    background: var(--surface-selected);
+  }
+  .row__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row__value {
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+  .empty {
+    padding: var(--space-2) var(--space-5);
+    color: var(--text-soft);
+  }
+
+  /* Angaben rechts */
+  .details {
+    right: var(--panel-inset);
+    top: var(--panel-inset);
+    width: var(--panel-width);
+    max-height: calc(100% - 4.5rem - 3 * var(--panel-inset));
+    display: flex;
+    flex-direction: column;
+    padding-bottom: var(--space-2);
+  }
+  .head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding: var(--space-4) var(--space-2) 0 var(--space-5);
+  }
+  .head h1 {
+    padding-top: var(--space-1);
+    font-size: var(--font-size-xl);
+    line-height: var(--line-height-title);
+    font-weight: 700;
+  }
+  .lead {
+    padding: var(--space-2) var(--space-5) 0;
+    color: var(--text-soft);
+  }
+  .reference {
+    margin: var(--space-4) var(--space-3) var(--space-1);
+    padding: var(--space-3);
+    border-radius: var(--radius-3);
+    background: var(--surface-raised);
+  }
+  .reference figcaption {
+    margin-bottom: var(--space-1);
+    font-size: var(--font-size-sm);
+    color: var(--text-muted);
+  }
+  .star {
+    display: flex;
+    align-items: center;
+    height: 3rem;
+    margin: 0 var(--space-2);
+    border-radius: var(--radius-2);
+  }
+  .star__name {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding-left: var(--space-3);
+    border-radius: var(--radius-2);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .star__distance {
+    padding: 0 var(--space-2);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .star__here {
+    width: calc(2 * var(--control-height));
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    text-align: center;
+    color: var(--accent);
+  }
+  .link {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    height: var(--control-height);
+    flex: none;
+    margin: 0 var(--space-2);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-2);
+    font-weight: 500;
+    color: var(--text-soft);
+  }
+
+  /* Knöpfe */
+  .icon-button {
+    display: grid;
+    place-items: center;
+    width: var(--control-height);
+    height: var(--control-height);
+    flex: none;
+    border-radius: var(--radius-2);
+    color: var(--text-soft);
+  }
+  .icon-button--accent {
+    color: var(--accent);
+  }
+  .button {
+    display: flex;
     align-items: center;
     justify-content: center;
+    gap: var(--space-2);
+    height: var(--control-height);
+    padding: 0 var(--space-4);
+    border-radius: var(--radius-2);
+    background: var(--surface-button);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .button--primary {
+    flex: 1;
+    background: var(--accent);
+    color: var(--text-on-accent);
+  }
+  .button--primary:focus-visible {
+    outline-color: var(--text-main);
+    outline-offset: var(--border-width-focus);
+  }
+  .segment {
+    display: flex;
+    height: var(--control-height);
+    padding: var(--space-1);
+    border-radius: var(--radius-2);
+    background: var(--surface-field);
+  }
+  .segment button {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-3);
+    border-radius: var(--space-2);
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .segment .is-on {
+    background: var(--surface-active);
+    color: var(--text-main);
   }
 
-  #searchBar input {
-    padding: 10px;
-    border: 2px solid #b7b7b7;
-    border-radius: 8px;
-    margin-right: 5px;
-    background-color: rgba(166, 166, 166, 0.093);
-    border-bottom-right-radius: 8px;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    color: white;
+  /* Standort unten */
+  .location {
+    left: calc(var(--rail-width) + 2 * var(--panel-inset));
+    bottom: var(--panel-inset);
+    height: 4.5rem;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 0 var(--space-3) 0 var(--space-2);
+    white-space: nowrap;
+  }
+  .location--wide {
+    left: var(--panel-inset);
+  }
+  .location__place {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    height: 3.5rem;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-2);
+    font-size: var(--font-size-md);
+    font-weight: 600;
+  }
+  .location__place small {
+    display: block;
+    font-size: var(--font-size-sm);
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+  .dot {
+    width: var(--space-3);
+    height: var(--space-3);
+    flex: none;
+    border-radius: 50%;
+    background: var(--sun);
+  }
+  .dot--star {
+    background: var(--star);
   }
 
-  #searchBar button {
-    padding: 10px 20px;
-    background-color: #8a8a8a;
-    border: none;
-    border-radius: 8px;
-    color: #fff;
-    cursor: pointer;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    background-color: rgba(166, 166, 166, 0.093);
-    border-bottom-right-radius: 8px;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+  /* Karte eines Sterns */
+  .card {
+    left: 0;
+    top: 0;
+    z-index: var(--z-card);
+    width: var(--card-width);
+    padding: var(--space-4);
+  }
+  .card h1 {
+    font-size: 1.375rem;
+    line-height: var(--line-height-title);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--space-2) var(--space-3);
+    margin: var(--space-3) 0 var(--space-4);
+  }
+  dt {
+    color: var(--text-muted);
+  }
+  dd {
+    font-weight: 500;
+    text-align: right;
+  }
+  .actions {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .actions .button:only-child {
+    flex: 1;
   }
 
-  .zodiacButtons {
+  /* Handyfassung */
+  .is-mobile {
+    font-size: 1rem;
+  }
+  .topbar {
+    position: absolute;
+    z-index: var(--z-ui);
+    left: var(--space-3);
+    right: var(--space-3);
+    top: calc(var(--space-3) + env(safe-area-inset-top));
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .topbar__actions {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .chip {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    height: 3rem;
+    padding: 0 var(--space-4);
+    border: var(--border-width) solid var(--border-panel);
+    border-radius: var(--radius-3);
+    background: var(--surface-panel);
+    font-weight: 600;
+    pointer-events: auto;
+  }
+  .chip--icon {
+    width: 3rem;
+    padding: 0;
+    justify-content: center;
+  }
+  .chip.is-on {
+    background: var(--surface-active);
+  }
+  .sheet {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    max-height: 60%;
+    display: flex;
+    flex-direction: column;
+    border-width: var(--border-width) 0 0;
+    border-radius: var(--radius-5) var(--radius-5) 0 0;
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
+  }
+  .sheet__grab {
+    display: grid;
+    place-items: center;
+    flex: none;
+    height: var(--space-6);
+  }
+  .sheet__grab span {
+    width: 2.25rem;
+    height: var(--space-1);
+    border-radius: var(--space-1);
+    background: var(--grabber);
+  }
+  .sheet .head {
+    align-items: center;
+    min-height: var(--control-height);
+    padding-top: 0;
+  }
+  .sheet .head h1 {
+    padding: 0;
+    font-size: 1.5rem;
+  }
+  .sheet .lead {
+    padding: 0 var(--space-5) var(--space-2);
+  }
+  .sheet .segment--wide {
+    margin: var(--space-1) var(--space-4) var(--space-3);
+    flex: none;
+  }
+  .sheet__scroll--stars {
+    max-height: 9rem;
+  }
+  .sheet__body,
+  .sheet__foot {
+    padding: 0 var(--space-4);
+  }
+  .sheet__body dl {
+    margin: var(--space-2) var(--space-1) var(--space-4);
+  }
+  .sheet__foot {
+    padding-top: var(--space-3);
+  }
+  .sheet__foot .button {
+    width: 100%;
+    height: 3rem;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-2);
+    max-height: 13.5rem;
+    padding: 0 var(--space-4);
+    overflow-y: auto;
+  }
+  .cell {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 10px 5px;
-    background-color: transparent;
+    justify-content: center;
+    gap: var(--space-2);
     width: 100%;
-    border: none;
-    color: white;
-    text-align: center;
-    cursor: pointer;
-    transition: background-color 0.3s ease;
-    position: relative;
+    height: 6.5rem;
+    border-radius: var(--radius-3);
+    background: var(--surface-raised);
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  /* Hover nur mit Maus, sonst bleibt er nach dem Tippen stehen */
+  @media (hover: hover) {
+    .row:hover,
+    .star:hover {
+      background: var(--surface-hover);
+    }
+    .link:hover {
+      background: var(--surface-hover);
+    }
+    .icon-button:hover {
+      background: var(--surface-button);
+    }
+    .button:hover {
+      background: var(--surface-button-hover);
+    }
+    .button--primary:hover {
+      background: var(--text-main);
+    }
+    .location__place:hover {
+      background: var(--surface-hover);
+    }
+    .cell:hover {
+      background: var(--surface-selected);
+    }
   }
 
-  .zodiacButtons:hover {
-    background-color: rgba(
-      255,
-      255,
-      255,
-      0.2
-    ); /* Hervorhebung beim Darüberfahren */
-  }
-
-  .svgIcon {
-    width: 40px;
-    height: 40px;
-    border: none;
-    transition: transform 0.3s ease;
-    transform-origin: left center;
-  }
-
-  .svgIcon:hover {
-    /* transform: scale(3) translateX(45px) translateY(5px); */
-    border: none;
-  }
-
-  /* inhalt der Info box welche den Stern anzeigt den man anklickt */
-  .infoBoxLookAtStarTitle {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    background-color: rgba(166, 166, 166, 0.093);
-    padding: 10px;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    border-radius: 8px;
-    /* cursor: pointer; */
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    text-align: left; /* Add this line to align the content to the left */
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-  }
-
-  .infoBoxHeader {
-    font-size: 24px; /* Größere Schrift */
-    padding-bottom: 10px;
-    font-weight: bold;
-
-    color: white; /* Textfarbe */
-    text-align: left;
-  }
-  #wikiLinkButton {
-    background-color: transparent;
-    border: none;
-    color: white;
-    padding: 15px 32px;
-    text-align: center;
-    text-decoration: none;
-    display: inline-block;
-    font-size: 16px;
-    margin: 4px 2px;
-    cursor: pointer;
-  }
-
-  #wikiLinkButton:hover {
-    /* background-color: rgba(255, 255, 255, 0.2); */
-    text-decoration: underline;
-  }
-
-  #wikiLinkButton2 {
-    background-color: transparent;
-    border: none;
-    color: white;
-    padding: 15px 50px;
-    text-align: center;
-    text-decoration: none;
-    display: inline-block;
-    font-size: 16px;
-    cursor: pointer;
-  }
-
-  #wikiLinkButton2:hover {
-    /* background-color: rgba(255, 255, 255, 0.2); */
-    text-decoration: underline;
-  }
-
-  #jumpButton {
-    background-color: transparent;
-    border: 1px solid rgba(72, 72, 72, 0.248);
-    color: rgb(255, 255, 255);
-    padding: 15px 32px;
-    text-align: center;
-    text-decoration: none;
-    display: inline-block;
-    font-size: 16px;
-    margin: 4px 2px;
-    cursor: pointer;
-    font-weight: bold;
-  }
-
-  #jumpButton:hover {
-    background-color: rgba(255, 255, 255, 0.2);
-  }
-  /* ende inhalt der Info box welche den Stern anzeigt den man anklickt ende */
-
-  /* infobox die aktuelle Position enzeigt */
-  .infoBoxPosition {
-    position: fixed;
-    bottom: 2px;
-    left: 50%;
-    transform: translate(-50%);
-    background-color: rgba(166, 166, 166, 0.093);
-    padding: 20px;
-    padding-top: 6px;
-    padding-bottom: 6px;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    /* border-radius: 8px; */
-    border-top-left-radius: 8px;
-    border-top-right-radius: 8px;
-    cursor: default;
-    z-index: 100;
-    min-height: 50px;
-    min-width: 200px;
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-  }
-
-  .currentPosition {
-    font-size: 24px;
-    font-weight: bold;
-    padding: 10px;
-    padding-bottom: 0;
-    /* padding-bottom: initial; */
-    margin-bottom: -10px;
-    color: white;
-    display: flex;
-    flex-direction: column;
-  }
-  /* ende infobox die aktuelle Position enzeigt ende */
-
-  /* sternzeichen auswahl Kontainer */
-  #zodiacSelectionContainer {
-    display: flex;
-    position: absolute;
-    z-index: 1000;
-    width: 150px;
-    top: 0px;
-    left: 140px;
-    transform: translateX(var(--translateX));
-    transition: transform 0.5s ease;
-  }
-
-  #zodiacSelectionOverlay {
-    position: absolute;
-    display: flex;
-    flex-direction: column;
-    background-color: rgba(166, 166, 166, 0.093);
-    padding: 10px;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    width: 80%;
-    left: -142px;
-    backdrop-filter: blur(4px);
-    border-bottom-right-radius: 8px;
-    -webkit-backdrop-filter: blur(4px);
-    max-height: 97vh;
-    overflow-y: auto;
-  }
-
-  #zodiacSelectionOverlay::-webkit-scrollbar {
-    display: none; /* Für WebKit-Browser wie Chrome und Safari */
-  }
-  /* ende sternzeichen auswahl Kontainer ende */
-
-  #zodiacInfosBox::-webkit-scrollbar {
-    display: none; /* Für WebKit-Browser wie Chrome und Safari */
-  }
-
-  #zodiacInfosBoxName {
-    position: sticky;
-    top: 0; /* Hier stellen Sie ein, dass es am oberen Rand "kleben" bleibt */
-    color: white;
-    font-size: 28px;
-    z-index: 1; /* Stellt sicher, dass die Überschrift über den anderen Inhalten liegt */
-    display: flex;
-    flex-direction: column;
-  }
-
-  #zodiacInfosBox {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    background-color: rgba(166, 166, 166, 0.093);
-    padding: 10px;
-    padding-left: 20px;
-    padding-right: 20px;
-    padding-bottom: 0px;
-    max-height: 47vh;
-    overflow-y: auto;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    border-radius: 8px;
-    min-width: 220px;
-    /* cursor: pointer; */
-    text-align: left; /* Add this line to align the content to the left */
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .zodiacContent {
-    overflow-y: scroll;
-    scroll-behavior: smooth;
-    display: flex;
-    flex-direction: column;
-    padding-bottom: 10px;
-  }
-
-  .zodiacContent::-webkit-scrollbar {
-    display: none; /* Für WebKit-Browser wie Chrome und Safari */
-  }
-
-  .zodiacStarLinksHeader {
-    color: white;
-    font-size: 28px;
-  }
-
-  .jumpToStar2Button {
-    border-radius: 5px;
-    cursor: pointer;
-    gap: 5px;
-    padding: 10px 20px;
-    text-align: c enter;
-    text-decoration: none;
-    display: inline-block;
-    font-size: 16px;
-    margin: 4px 2px;
-    cursor: pointer;
-    background-color: transparent;
-    border: none;
-    color: rgb(255, 255, 255);
-    font-weight: bold;
-  }
-  .jumpToStar2Button:hover {
-    background-color: rgba(
-      255,
-      255,
-      255,
-      0.2
-    ); /* Hervorhebung beim Darüberfahren */
-  }
-  #tooltip {
-    position: absolute;
-    display: none;
-    background-color: rgba(166, 166, 166, 0.093);
-    color: white;
-    padding: 5px;
-    border-radius: 5px;
-    font-size: 14px;
-    z-index: 1000;
-    pointer-events: none;
-    border: 0.5px solid rgba(72, 72, 72, 0.248);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    transform: translateX(-50%);
-  }
-  :focus {
-    outline: none;
+  /* Schmale Fenster: Knöpfe unten nur mit Symbol */
+  @media (max-width: 72rem) {
+    .location .button span {
+      display: none;
+    }
   }
 </style>

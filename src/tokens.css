@@ -1,0 +1,75 @@
+:root {
+  /* Basis-Werte: Abstände auf dem 4px-Raster */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+
+  /* Schriftgrößen */
+  --font-family: "Figtree", system-ui, sans-serif;
+  --font-size-sm: 0.8125rem;
+  --font-size-base: 0.9375rem;
+  --font-size-md: 1.0625rem;
+  --font-size-lg: 1.25rem;
+  --font-size-xl: 1.625rem;
+  --line-height-body: 1.35;
+  --line-height-title: 1.2;
+
+  /* Radien, Linien, Flächenmaße */
+  --radius-2: 0.625rem;
+  --radius-3: 0.75rem;
+  --radius-4: 1rem;
+  --radius-5: 1.25rem;
+  --border-width: 1px;
+  --border-width-focus: 2px;
+  --control-height: 2.75rem;
+  --panel-inset: 1rem;
+  --rail-width: 16.5rem;
+  --panel-width: 21rem;
+  --card-width: 18.75rem;
+  --z-ui: 1;
+  --z-card: 2;
+
+  /* Farben: warme Dunkeltöne, Pfirsich für Linien und Hauptaktion */
+  --color-night-900: #090807;
+  --color-night-800: #161311;
+  --color-night-700: #211d1a;
+  --color-night-650: #26211d;
+  --color-night-600: #2e2824;
+  --color-night-500: #332c27;
+  --color-brown-600: #3a2d22;
+  --color-brown-500: #4c3e33;
+  --color-brown-400: #645950;
+  --color-sand-300: #b5aaa0;
+  --color-sand-200: #e3d5c8;
+  --color-cream: #fff8f0;
+  --color-peach: #ffcda0;
+  --color-ink: #2a1608;
+  --color-yellow: #ffc700;
+  --color-starlight: #dce3ff;
+
+  /* Semantische Rollen */
+  --surface-sky: var(--color-night-900);
+  --surface-panel: var(--color-night-800);
+  --surface-raised: var(--color-night-700);
+  --surface-field: var(--color-night-650);
+  --surface-button: var(--color-night-600);
+  --surface-button-hover: var(--color-brown-500);
+  --surface-hover: var(--color-night-650);
+  --surface-selected: var(--color-brown-600);
+  --surface-active: var(--color-brown-500);
+  --border-panel: var(--color-night-500);
+  --grabber: var(--color-brown-400);
+  --text-main: var(--color-cream);
+  --text-soft: var(--color-sand-200);
+  --text-muted: var(--color-sand-300);
+  --accent: var(--color-peach);
+  --text-on-accent: var(--color-ink);
+  --sun: var(--color-yellow);
+  --star: var(--color-starlight);
+  --focus-ring: var(--color-peach);
+
+  /* Breakpoint (in Media Queries direkt verwenden): 56rem, darunter die Handyfassung */
+}
