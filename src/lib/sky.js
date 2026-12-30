@@ -3,9 +3,13 @@ import gsap from "gsap";
 import { add, cross, dot, length, normalize, scale, sub } from "./vector";
 
 const FAINTEST = 7.8; // schwächere Sterne sind vom Standort aus nicht mehr zu sehen
-const START_FOV = 78;
+const START_FOV = 68;
 const MIN_FOV = 12;
 const MAX_FOV = { wide: 112, tall: 134 }; // Hochformat braucht mehr Höhe für dieselbe Breite
+// Sehr breite Fenster: Der Winkel in der Breite bleibt begrenzt, sonst verzerrt der Rand und die Mitte wirkt weit weg
+const START_WIDTH = 96;
+const MAX_WIDTH = 126;
+const FLIGHT_FOV = 60;
 const ZENITH = 1.55;
 const HERE = 0.02; // Parsec, näher als das ist man "auf" dem Stern
 
@@ -15,6 +19,7 @@ const vertexShader = `
   attribute float absmag;
   attribute vec3 tint;
   uniform float pixelRatio;
+  uniform float starScale;
   varying vec3 vTint;
   varying float vCore;
   varying float vPeak;
@@ -26,11 +31,12 @@ const vertexShader = `
     float magnitude = absmag + 5.0 * log(max(distance, 0.001) / 10.0) / log(10.0);
     float light = pow(10.0, -0.4 * (magnitude - 2.0));
     float visible = distance < ${HERE} ? 0.0 : 1.0 - smoothstep(7.0, ${FAINTEST}, magnitude);
-    vCore = 0.55 + 0.8 * pow(min(light, 40.0), 0.3);
-    vPeak = min(2.2, 0.34 + 1.25 * pow(light, 0.4)) * visible;
-    vHalo = 0.13 * sqrt(min(light, 4.0));
+    // Helle Sterne werden zu leuchtenden Scheiben, schwache bleiben Punkte
+    vCore = (0.7 + 3.4 * pow(min(light, 60.0), 0.42)) * starScale;
+    vPeak = min(1.0, 0.36 + 1.1 * pow(light, 0.4)) * visible;
+    vHalo = 0.75 * smoothstep(0.02, 3.0, light);
     vTint = tint;
-    vSize = vCore * 14.0 + 6.0;
+    vSize = vCore * 13.0 + 6.0;
     gl_PointSize = visible > 0.0 ? vSize * pixelRatio : 0.0;
     gl_Position = visible > 0.0 ? projectionMatrix * view : vec4(2.0, 2.0, 2.0, 1.0);
   }
@@ -43,10 +49,13 @@ const fragmentShader = `
   varying float vSize;
   void main() {
     float r = length(gl_PointCoord - 0.5) * vSize;
-    float inner = vCore * 0.62;
-    float outer = vCore * 2.6;
-    float glow = vPeak * (exp(-r * r / (2.0 * inner * inner)) + vHalo * exp(-r * r / (2.0 * outer * outer)));
-    gl_FragColor = vec4(glow * (vTint * 0.8 + 0.2 * min(1.0, glow)), 1.0);
+    float disc = 1.0 - smoothstep(vCore * 0.55, vCore * 1.1, r);
+    float edge = 1.0 - smoothstep(vSize * 0.3, vSize * 0.5, r);
+    float halo = vHalo * exp(-r / (vCore * 1.5)) * edge;
+    // Der Hof trägt die kräftige Farbe des Sterns, die Mitte überstrahlt fast zu Weiß
+    vec3 deep = vTint * vTint;
+    vec3 center = mix(vTint, vec3(1.0), 0.75 * disc * vHalo);
+    gl_FragColor = vec4(vPeak * (disc * center + halo * deep), 1.0);
   }
 `;
 
@@ -94,7 +103,7 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
   scene.background = new THREE.Color().setStyle(colors.bg, THREE.LinearSRGBColorSpace);
   const camera = new THREE.PerspectiveCamera(START_FOV, 1, 0.0001, 100000);
   const pen = overlay.getContext("2d");
-  const uniforms = { pixelRatio: { value: 1 } };
+  const uniforms = { pixelRatio: { value: 1 }, starScale: { value: 1 } };
 
   let stars = [];
   let width = 1;
@@ -140,6 +149,7 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
     height = window.innerHeight;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     uniforms.pixelRatio.value = ratio;
+    uniforms.starScale.value = Math.max(0.8, Math.min(1.5, height / 900));
     renderer.setPixelRatio(ratio);
     renderer.setSize(width, height);
     overlay.width = width * ratio;
@@ -153,7 +163,9 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
     width: Math.max(120, width - area.left - area.right),
     height: Math.max(120, height - area.top - area.bottom),
   });
-  const maxFov = () => (height > width ? MAX_FOV.tall : MAX_FOV.wide);
+  // Öffnungswinkel in der Höhe, der in der Breite höchstens `degrees` ergibt
+  const fovForWidth = (degrees) => (Math.atan((Math.tan((degrees * Math.PI) / 360) * height) / width) * 360) / Math.PI;
+  const maxFov = () => (height > width ? MAX_FOV.tall : Math.min(MAX_FOV.wide, fovForWidth(MAX_WIDTH)));
   const focal = (fov = view.fov) => height / 2 / Math.tan((fov * Math.PI) / 360);
   const fovFor = (f) => (Math.atan(height / 2 / f) * 360) / Math.PI;
 
@@ -262,10 +274,10 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
     pen.font = "500 14px Figtree, sans-serif";
     const w = pen.measureText(star.name).width;
     const sides = [
-      { at: [x, y - 20], align: "center", left: x - w / 2, out: cy - y },
-      { at: [x, y + 20], align: "center", left: x - w / 2, out: y - cy },
-      { at: [x + 14, y], align: "left", left: x + 14, out: x - cx },
-      { at: [x - 14, y], align: "right", left: x - 14 - w, out: cx - x },
+      { at: [x, y - 24], align: "center", left: x - w / 2, out: cy - y },
+      { at: [x, y + 24], align: "center", left: x - w / 2, out: y - cy },
+      { at: [x + 20, y], align: "left", left: x + 20, out: x - cx },
+      { at: [x - 20, y], align: "right", left: x - 20 - w, out: cx - x },
     ];
     let best = 0;
     let bestCost = Infinity;
@@ -312,7 +324,7 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
       const strong = fade(`line-${c.key}`, marks.selected?.key === c.key && !flying ? 1 : flying && marks.selected?.key === c.key ? 0.6 : 0);
       for (const [alpha, lineWidth, gap] of [
         [soft * 0.3, 1.1, 5],
-        [strong, 1.75, 7],
+        [strong, 1.75, 10],
       ]) {
         if (!alpha) continue;
         pen.globalAlpha = alpha;
@@ -425,33 +437,38 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
     flying = false;
   }
 
-  function look(points, { fov } = {}) {
+  // Mit `keepZoom` dreht sich nur der Blick
+  function look(points, { keepZoom = false } = {}) {
     stop();
     const goal = fit(points);
     motion = gsap.timeline().to(view, {
       yaw: nearestYaw(goal.yaw),
       pitch: goal.pitch,
-      fov: fov ?? goal.fov,
+      fov: keepZoom ? view.fov : goal.fov,
       duration: seconds(1.4),
       ease: "power2.inOut",
     });
   }
 
-  // Erst zum Ziel drehen, dann hinfliegen, dann zu den Punkten schauen
+  // Zum Ziel drehen und hinfliegen. Der Blick bleibt danach in Flugrichtung,
+  // außer es sind Punkte angegeben, zu denen er sich drehen soll.
   function fly(target, points) {
     stop();
     orbit = null;
     const toTarget = angles(sub(target, position()));
-    const goal = fit(points, target);
+    const goal = points && fit(points, target);
     const moving = length(sub(target, position())) > HERE;
     motion = gsap.timeline();
     if (moving) {
       flying = true;
       motion
-        .to(view, { yaw: nearestYaw(toTarget.yaw), pitch: toTarget.pitch, fov: 70, duration: seconds(0.9), ease: "power2.inOut" })
+        .to(view, { yaw: nearestYaw(toTarget.yaw), pitch: toTarget.pitch, duration: seconds(0.9), ease: "power2.inOut" })
         .to(view, { x: target[0], y: target[1], z: target[2], duration: seconds(2.4), ease: "power3.inOut" })
+        // Ein enger Ausschnitt öffnet sich erst während der Ankunft, nicht vor dem Abflug
+        .to(view, { fov: Math.max(view.fov, Math.min(FLIGHT_FOV, maxFov())), duration: seconds(1.2), ease: "power1.inOut" }, "<50%")
         .add(() => (flying = false));
     }
+    if (!goal) return;
     motion.to(view, {
       yaw: () => nearestYaw(goal.yaw),
       pitch: goal.pitch,
@@ -590,9 +607,10 @@ export function createSky({ sky, overlay, onPick, onFrame }) {
     fly,
     startOrbit,
     project,
-    face(points, fov) {
+    face(points) {
       const goal = fit(points);
-      Object.assign(view, { yaw: goal.yaw, pitch: goal.pitch, fov: fov ?? goal.fov });
+      const fov = height > width ? goal.fov : Math.min(START_FOV, fovForWidth(START_WIDTH));
+      Object.assign(view, { yaw: goal.yaw, pitch: goal.pitch, fov });
     },
     destroy() {
       cancelAnimationFrame(frame);
