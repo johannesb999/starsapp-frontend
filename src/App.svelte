@@ -7,7 +7,7 @@
   import { SUN, lightyears, loadStars, magnitude, searchStars } from "./lib/stars";
 
   const MOBILE = "(max-width: 56rem)";
-  const START = ["Orion", "Zwilling", "Stier"];
+  const START = "Orion";
   const EASTER_EGG = [1451193, 584955];
   const numbers = ["null", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf"];
 
@@ -24,6 +24,7 @@
   let selected = null; // Sternbild
   let picked = null; // Stern
   let orbiting = false;
+  let showLines = true; // Linien und Namen der Sternbilder am Himmel
   let listOpen = true;
   let searching = false; // nur Handy: Suche liegt im unteren Feld
   let sheetOpen = true;
@@ -40,11 +41,11 @@
 
   $: atSun = here.id === SUN.id;
   $: results = searchStars(stars, query);
-  $: showFaint = !selected && atSun && listOpen;
+  $: showFaint = showLines && !selected && atSun;
   $: if (sky) {
     sky.setMarks({
       here,
-      selected,
+      selected: showLines ? selected : null,
       ring: picked,
       sun: atSun ? null : SUN,
       faint: showFaint ? Object.values(constellations) : [],
@@ -80,14 +81,14 @@
       sky.setStars(stars);
       status = "ready";
       await settle();
-      sky.face(startPoints(), mobile ? undefined : 78);
+      sky.face(startPoints());
     } catch (error) {
       console.error(error);
       status = "error";
     }
   }
 
-  const startPoints = () => (mobile ? START.slice(0, 1) : START).flatMap((key) => constellations[key].stars.map((star) => star.world));
+  const startPoints = () => constellations[START].stars.map((star) => star.world);
 
   // Warten, bis die Felder ihre neue Größe haben, damit der Blick in die freie Fläche passt
   async function settle() {
@@ -98,23 +99,17 @@
     });
   }
 
-  // Wohin der Blick nach einem Wechsel des Standorts geht
-  function viewTargets(from) {
-    if (selected) return selected.stars.map((star) => star.world);
-    return from.id === SUN.id ? startPoints() : [SUN.world];
-  }
+  const selectedPoints = () => selected.stars.map((star) => star.world);
 
   async function selectConstellation(key) {
     selected = constellations[key];
+    showLines = true;
     picked = null;
     searching = false;
     sheetOpen = true;
     await settle();
-    if (orbiting) {
-      sky.startOrbit(selected.stars.map((star) => star.world));
-    } else {
-      sky.look(viewTargets(here));
-    }
+    if (orbiting) sky.startOrbit(selectedPoints());
+    else sky.look(selectedPoints());
   }
 
   function closeConstellation() {
@@ -144,7 +139,7 @@
       return;
     }
     await settle();
-    sky.look([star.world], { fov: 50 });
+    sky.look([star.world], { keepZoom: true });
   }
 
   async function jump(star) {
@@ -154,19 +149,25 @@
     searching = false;
     query = "";
     await settle();
-    sky.fly(star.world, viewTargets(star));
+    sky.fly(star.world);
   }
 
   async function orbit() {
     orbiting = true;
     picked = null;
     await settle();
-    sky.startOrbit(selected.stars.map((star) => star.world));
+    sky.startOrbit(selectedPoints());
   }
 
   function lookAround() {
     orbiting = false;
-    sky.fly(here.world, viewTargets(here));
+    sky.fly(here.world, selected ? selectedPoints() : null);
+  }
+
+  function lookAtConstellation() {
+    showLines = true;
+    if (orbiting) lookAround();
+    else sky.look(selectedPoints());
   }
 
   async function openSearch() {
@@ -250,9 +251,16 @@
   {:else if mobile}
     <div class="topbar">
       <button class="chip" on:click={() => pickFromSky(here)} aria-label="Dein Standort: {here.name}">
-        <span class="dot" class:dot--star={!atSun}></span>{here.name}
+        <span class="dot" class:dot--star={!atSun}></span><span class="chip__name">{here.name}</span>
       </button>
       <div class="topbar__actions">
+        <button
+          class="chip chip--icon"
+          class:is-on={showLines}
+          aria-pressed={showLines}
+          on:click={() => (showLines = !showLines)}
+          aria-label="Sternbilder anzeigen"><BaseIcon name="constellation" /></button
+        >
         {#if !atSun}
           <button class="chip chip--icon" on:click={() => lookAt(SUN)} aria-label="Sonne ansehen"><BaseIcon name="sun" /></button>
         {/if}
@@ -367,7 +375,10 @@
       {/if}
       {#if !atSun && !picked && !searching}
         <div class="sheet__foot">
-          <button class="button" on:click={() => jump(SUN)}><BaseIcon name="back" />Zurück zur Sonne</button>
+          {#if selected}
+            <button class="button" on:click={lookAtConstellation}><BaseIcon name="look" />Sternbild ansehen</button>
+          {/if}
+          <button class="button" on:click={() => jump(SUN)}><BaseIcon name="back" />Zur Sonne</button>
         </div>
       {/if}
     </section>
@@ -376,12 +387,15 @@
       <nav class="panel rail" aria-label="Sternbilder">
         <div class="rail__head">
           <h1>JumpStar</h1>
-          <button class="icon-button" on:click={() => (listOpen = false)} aria-label="Liste und Linien ausblenden" title="Liste und Linien ausblenden"><BaseIcon name="list-close" /></button>
+          <button class="icon-button" on:click={() => (listOpen = false)} aria-label="Liste ausblenden" title="Liste ausblenden"><BaseIcon name="list-close" /></button>
         </div>
         <form class="search" role="search" on:submit|preventDefault={() => results[0] && lookAt(results[0])}>
           <BaseIcon name="search" />
           <input bind:value={query} type="search" placeholder="Stern suchen" aria-label="Stern suchen" autocomplete="off" />
         </form>
+        <button class="toggle" role="switch" aria-checked={showLines} on:click={() => (showLines = !showLines)}>
+          Sternbilder anzeigen<span class="toggle__track"></span>
+        </button>
         <div class="rail__scroll">
           {#if query.trim()}
             <h2 class="caption">Sterne</h2>
@@ -413,7 +427,7 @@
         </div>
       </nav>
     {:else}
-      <button class="chip chip--icon reopen" on:click={() => (listOpen = true)} aria-label="Liste und Linien einblenden" title="Liste und Linien einblenden"><BaseIcon name="list-open" /></button>
+      <button class="chip chip--icon reopen" on:click={() => (listOpen = true)} aria-label="Liste einblenden" title="Liste einblenden"><BaseIcon name="list-open" /></button>
     {/if}
 
     {#if selected}
@@ -444,6 +458,7 @@
             </li>
           {/each}
         </ul>
+        <button class="link" on:click={lookAtConstellation}><BaseIcon name="look" size="1.125rem" />Sternbild ansehen</button>
         <a class="link" href={selected.wiki} target="_blank" rel="noopener noreferrer"><BaseIcon name="external" size="1.125rem" />Wikipedia</a>
       </section>
     {/if}
@@ -718,6 +733,47 @@
     color: var(--text-soft);
   }
 
+  /* Schalter für die Linien am Himmel */
+  .toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: none;
+    height: var(--control-height);
+    margin: var(--space-1) var(--space-3) 0;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-2);
+    font-weight: 500;
+  }
+  .toggle__track {
+    width: 2.25rem;
+    height: 1.25rem;
+    padding: 0.1875rem;
+    border-radius: 1rem;
+    background: var(--grabber);
+  }
+  .toggle__track::before {
+    content: "";
+    display: block;
+    width: 0.875rem;
+    height: 0.875rem;
+    border-radius: 50%;
+    background: var(--text-main);
+    transition: transform 0.15s ease;
+  }
+  .toggle[aria-checked="true"] .toggle__track {
+    background: var(--accent);
+  }
+  .toggle[aria-checked="true"] .toggle__track::before {
+    background: var(--text-on-accent);
+    transform: translateX(1rem);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .toggle__track::before {
+      transition: none;
+    }
+  }
+
   /* Knöpfe */
   .icon-button {
     display: grid;
@@ -879,7 +935,19 @@
     font-weight: 600;
     pointer-events: auto;
   }
+  .topbar .chip:first-child:not(.chip--icon) {
+    min-width: 0;
+  }
+  .chip__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar {
+    gap: var(--space-2);
+  }
   .chip--icon {
+    flex: none;
     width: 3rem;
     padding: 0;
     justify-content: center;
@@ -937,10 +1005,13 @@
     margin: var(--space-2) var(--space-1) var(--space-4);
   }
   .sheet__foot {
+    display: flex;
+    gap: var(--space-2);
     padding-top: var(--space-3);
   }
   .sheet__foot .button {
-    width: 100%;
+    flex: 1;
+    padding: 0 var(--space-2);
     height: 3rem;
   }
   .grid {
